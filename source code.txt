@@ -1,0 +1,3936 @@
+source code
+
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CourseHub — Course & Document Management Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'SF Pro Text', 'Segoe UI', 'Roboto', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
+          },
+          colors: {
+            brand: {
+              50: '#EEF2FF',
+              100: '#E0E7FF',
+              500: '#6366F1',
+              600: '#4F46E5',
+              700: '#4338CA',
+            },
+          },
+          boxShadow: {
+            card: '0 1px 3px 0 rgba(15, 23, 42, 0.05), 0 1px 2px -1px rgba(15, 23, 42, 0.04)',
+            cardHover: '0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 8px 10px -6px rgba(15, 23, 42, 0.04)',
+            modal: '0 24px 48px -12px rgba(15, 23, 42, 0.22)',
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+      background-color: #F8FAFC;
+      color: #0F172A;
+      margin: 0;
+      padding: 0;
+      overflow-x: hidden;
+    }
+    /* Custom subtle scrollbars for desktop dashboard & modals */
+    ::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #F1F5F9;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #CBD5E1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94A3B8;
+    }
+    .modal-backdrop {
+      background-color: rgba(15, 23, 42, 0.52);
+      backdrop-filter: blur(3px);
+    }
+    @keyframes fadeSlideUp {
+      from {
+        opacity: 0;
+        transform: translateY(8px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    .animate-fade-in {
+      animation: fadeSlideUp 0.18s ease-out forwards;
+    }
+  </style>
+</head>
+<body class="bg-[#F8FAFC] text-slate-900 antialiased selection:bg-indigo-100 selection:text-indigo-900">
+  <!-- App Mount Container -->
+  <div id="app" class="min-h-screen flex flex-col"></div>
+
+  <script>
+    /**
+     * =========================================================================
+     * COURSEHUB WEB DESKTOP DASHBOARD
+     * Aligned with Java Backend Data Model (Main.java / CourseHubServer.java):
+     * - SubjectFolder (subFolders array + subject-wide duplicate check + regex validators)
+     * - FileSubFolder ("Lecture Notes", "Tutorials", "Exam")
+     * - ClassroomSubFolder (Custom classroom groups with pinned notices)
+     * - QnASubFolder ("Q&A" forum with file-referenced questions & threaded answers)
+     * - FileItem, ClassroomNotice, QnAItem
+     * - DuplicateFileException & InvalidFileFormatException
+     * - app_data.txt serialization & localStorage + backend sync persistence
+     * =========================================================================
+     */
+
+    const STORAGE_KEY = 'coursehub_dashboard_state_v1';
+    const BACKEND_API_BASE =
+      window.location.origin && window.location.origin.startsWith('http') && window.location.port === '8080'
+        ? `${window.location.origin}/api`
+        : 'http://localhost:8080/api';
+
+    // -------------------------------------------------------------------------
+    // 1. INITIAL SEED STATE (PRE-POPULATED ONLY WHEN NO SAVED STATE EXISTS)
+    // -------------------------------------------------------------------------
+    function createInitialState() {
+      return {
+        currentUser: 'Teacher Sarah',
+        currentRole: 'Teacher',
+        activeView: 'subject', // 'subject' | 'files' | 'classroom' | 'qna' | 'ai' | 'search'
+        selectedSubjectId: 'subj-bio',
+        selectedSubFolderName: 'Lecture Notes',
+        selectedClassroomName: 'Lab Section A',
+        selectedFileKey: 'Biology/LectNote/1',
+        searchQuery: '',
+        lastSavedAt: 'Just now (08:55 AM)',
+        autoSaveCount: 1,
+        toast: null, // { type: 'success' | 'error' | 'info', message: string }
+
+        // Active Modals
+        modals: {
+          addSubject: false,
+          addClassroom: false,
+          uploadFile: false,
+          viewFile: null, // file object or null
+          askQuestion: false,
+          answerQuestionId: null, // qna id or null
+          postAnnouncement: false,
+          exitSave: false,
+          switchCustomUser: false,
+        },
+
+        // Form / Exception states inside modals
+        uploadForm: {
+          name: '',
+          path: '',
+          content: '',
+          deviceFileName: '',
+          fileFormat: 'Document',
+          fileSizeLabel: '',
+          mimeType: '',
+          previewUrl: '',
+          isDragging: false,
+          extracting: false,
+          error: null, // { type: 'DuplicateFileException' | 'InvalidFileFormatException', message: string }
+        },
+        qnaForm: {
+          refFile: '',
+          question: '',
+          error: null,
+        },
+        replyDrafts: {}, // { [qnaId]: string }
+        announcementForm: {
+          title: '',
+          date: '',
+          details: '',
+          pinned: true,
+        },
+        newSubjectName: '',
+        newClassroomName: '',
+        customUserInput: '',
+
+        // Subject Folders (mirrors SubjectFolder[] in backend)
+        subjects: [
+          {
+            id: 'subj-bio',
+            name: 'Biology',
+            code: 'BIO-101',
+            instructor: 'Teacher Sarah',
+            fileSubFolders: {
+              'Lecture Notes': [
+                {
+                  id: 'bio-fn-1',
+                  name: 'Biology/LectNote/1',
+                  path: '/docs/bio1.pdf',
+                  uploader: 'Teacher Sarah',
+                  timestamp: 'Dec 04, 2026 · 10:15 AM',
+                  content:
+                    'WEEK 1 LECTURE NOTES — CELLULAR STRUCTURE & ORGANELLES\n' +
+                    '====================================================\n' +
+                    '1. Eukaryotic vs. Prokaryotic Cells:\n' +
+                    '   - Eukaryotic cells contain membrane-bound organelles, including a true nucleus.\n' +
+                    '   - Prokaryotic cells lack a membrane-bound nucleus and feature circular DNA in the nucleoid.\n\n' +
+                    '2. Mitochondria (Powerhouse of the Cell):\n' +
+                    '   - Double-membrane organelle with inner membrane folded into cristae.\n' +
+                    '   - Primary site of oxidative phosphorylation and ATP synthesis (cellular respiration).\n' +
+                    '   - Contains its own circular mtDNA and 70S ribosomes (endosymbiotic theory).\n\n' +
+                    '3. Chloroplasts & Endoplasmic Reticulum:\n' +
+                    '   - Rough ER synthesizes secretory and membrane proteins; Smooth ER handles lipid metabolism.',
+                },
+                {
+                  id: 'bio-fn-2',
+                  name: 'Biology/LectNote/2',
+                  path: '/docs/bio2_genetics.pdf',
+                  uploader: 'Teacher Sarah',
+                  timestamp: 'Dec 07, 2026 · 02:40 PM',
+                  content:
+                    'WEEK 2 LECTURE NOTES — MENDELIAN GENETICS & DNA REPLICATION\n' +
+                    '==========================================================\n' +
+                    '1. Law of Segregation & Independent Assortment:\n' +
+                    '   - Alleles segregate during gamete formation so each gamete carries one allele per gene.\n\n' +
+                    '2. Semi-Conservative DNA Replication:\n' +
+                    '   - Helicase unwinds the double helix; primase lays RNA primers.\n' +
+                    '   - DNA Polymerase III synthesizes new strands 5\' -> 3\' (leading continuous, lagging Okazaki fragments).',
+                },
+              ],
+              'Tutorials': [
+                {
+                  id: 'bio-tut-1',
+                  name: 'Biology/Tutorial/1',
+                  path: '/tutorials/bio_tut1_microscopy.pdf',
+                  uploader: 'Teacher Sarah',
+                  timestamp: 'Dec 05, 2026 · 04:00 PM',
+                  content:
+                    'TUTORIAL 1 WORKSHEET — CELL ORGANELLE IDENTIFICATION & CALCULATIONS\n' +
+                    '=================================================================\n' +
+                    'Q1. Calculate total magnification when using a 10x ocular lens and a 40x objective lens.\n' +
+                    '    Answer: 400x total magnification.\n\n' +
+                    'Q2. Compare ATP yield between aerobic respiration in mitochondria vs. glycolysis in cytosol.\n' +
+                    '    Answer: Glycolysis yields net 2 ATP; full aerobic respiration yields ~30-32 ATP per glucose.',
+                },
+              ],
+              'Exam': [
+                {
+                  id: 'bio-ex-1',
+                  name: 'Exam Paper/Biology/2026/1.0',
+                  path: '/exams/bio_midterm_2026_v1.pdf',
+                  uploader: 'Teacher Sarah',
+                  timestamp: 'Dec 08, 2026 · 09:20 AM',
+                  content:
+                    'EXAM PAPER — BIOLOGY (YEAR: 2026 | VERSION: 1.0)\n' +
+                    '================================================\n' +
+                    'Duration: 90 Minutes | Total Marks: 60\n\n' +
+                    'Section A: Multiple Choice (20 Marks)\n' +
+                    '1. Which organelle is responsible for ATP generation via electron transport?\n' +
+                    '   (A) Golgi Apparatus  (B) Mitochondrion  (C) Lysosome  (D) Peroxisome\n\n' +
+                    'Section B: Short Structured Questions (40 Marks)\n' +
+                    '2. Explain two structural adaptations of mitochondrial cristae.',
+                },
+              ],
+            },
+            classroomGroups: {
+              'Lab Section A': [
+                {
+                  id: 'notice-bio-1',
+                  title: 'Midterm Exam',
+                  date: '20th December',
+                  details:
+                    'Covers Lecture Notes 1–2, Tutorial 1, and cellular respiration lab protocols. Bring student ID and scientific calculator (no programmable notes).',
+                  postedBy: 'Teacher Sarah',
+                  pinned: true,
+                  timestamp: 'Dec 09, 2026',
+                },
+                {
+                  id: 'notice-bio-2',
+                  title: 'Wet Lab Microscope Calibration Briefing',
+                  date: '14th December',
+                  details:
+                    'Meet in Bioscience Lab Room 3B 10 minutes early for oil-immersion lens handling and slide preparation guidelines.',
+                  postedBy: 'Teacher Sarah',
+                  pinned: true,
+                  timestamp: 'Dec 08, 2026',
+                },
+                {
+                  id: 'notice-bio-3',
+                  title: 'Tutorial 1 Solution Key Posted',
+                  date: '11th December',
+                  details:
+                    'Sample workings for organelle magnification and metabolic pathways are available for peer review.',
+                  postedBy: 'Student Alex',
+                  pinned: false,
+                  timestamp: 'Dec 10, 2026',
+                },
+              ],
+              'Group 1': [
+                {
+                  id: 'notice-bio-4',
+                  title: 'Peer Study Group — Mitochondria & ATP',
+                  date: '15th December',
+                  details:
+                    'Group 1 study session in Library Level 2 to walk through past paper questions and diagrams.',
+                  postedBy: 'Student Alex',
+                  pinned: true,
+                  timestamp: 'Dec 09, 2026',
+                },
+              ],
+            },
+            qnaItems: [
+              {
+                id: 'qna-bio-1',
+                question: 'Where is ATP synthesis and the electron transport chain explained in detail?',
+                refFile: 'Biology/LectNote/1',
+                askedBy: 'Student Alex',
+                timestamp: 'Dec 06, 2026 · 03:12 PM',
+                replies: [
+                  {
+                    id: 'rep-1',
+                    author: 'Teacher Sarah',
+                    text: 'Mitochondria is covered in slide 4 — pay special attention to the inner membrane cristae and ATP synthase gradient.',
+                    timestamp: 'Dec 06, 2026 · 04:05 PM',
+                  },
+                  {
+                    id: 'rep-2',
+                    author: 'Student Alex',
+                    text: 'Thanks! That makes the Tutorial 1 Question 2 diagram much clearer.',
+                    timestamp: 'Dec 06, 2026 · 04:22 PM',
+                  },
+                ],
+              },
+              {
+                id: 'qna-bio-2',
+                question: 'Do we need to memorize Okazaki fragment enzyme names for the 2026 exam?',
+                refFile: 'Biology/LectNote/2',
+                askedBy: 'Student Maya',
+                timestamp: 'Dec 08, 2026 · 11:45 AM',
+                replies: [
+                  {
+                    id: 'rep-3',
+                    author: 'Teacher Sarah',
+                    text: 'Yes, know DNA Helicase, Primase, and DNA Polymerase III roles on the lagging strand.',
+                    timestamp: 'Dec 08, 2026 · 01:10 PM',
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: 'subj-cs',
+            name: 'Computer Science',
+            code: 'CS-204',
+            instructor: 'Teacher Sarah',
+            fileSubFolders: {
+              'Lecture Notes': [
+                {
+                  id: 'cs-fn-1',
+                  name: 'Computer Science/LectNote/1',
+                  path: '/docs/cs_oop_arrays.pdf',
+                  uploader: 'Teacher Sarah',
+                  timestamp: 'Dec 03, 2026 · 09:00 AM',
+                  content:
+                    'LECTURE 1 — OBJECT-ORIENTED DESIGN, ARRAYS & CUSTOM EXCEPTIONS\n' +
+                    '=================================================================\n' +
+                    '1. Plain Arrays with Counter Variables:\n' +
+                    '   - Maintain fixed capacity arrays (e.g. FileItem[] files) paired with an explicit `count` integer.\n' +
+                    '   - Shifting elements left on deletion preserves contiguous array indices without gaps.\n\n' +
+                    '2. Domain Exceptions:\n' +
+                    '   - Throwing specific checked/unchecked exceptions clarifies validation vs. duplicate conflicts.',
+                },
+              ],
+              'Tutorials': [
+                {
+                  id: 'cs-tut-1',
+                  name: 'Computer Science/Tutorial/1',
+                  path: '/tutorials/cs_tut1_polymorphism.pdf',
+                  uploader: 'Teacher Sarah',
+                  timestamp: 'Dec 05, 2026 · 01:30 PM',
+                  content:
+                    'TUTORIAL 1 — POLYMORPHIC SUB-FOLDERS & FILE I/O PARSING\n' +
+                    '=======================================================\n' +
+                    'Exercise 1: Given an abstract `BaseFolder` array containing `FileSubFolder`, `ClassroomSubFolder`,\n' +
+                    'and `QnASubFolder`, trace how overridden `getFolderType()` methods resolve at runtime.',
+                },
+              ],
+              'Exam': [
+                {
+                  id: 'cs-ex-1',
+                  name: 'Exam Paper/Computer Science/2026/1.0',
+                  path: '/exams/cs_final_2026_v1.pdf',
+                  uploader: 'Teacher Sarah',
+                  timestamp: 'Dec 09, 2026 · 08:15 AM',
+                  content:
+                    'EXAM PAPER — COMPUTER SCIENCE (YEAR: 2026 | VERSION: 1.0)\n' +
+                    '=========================================================\n' +
+                    'Question 1 (15 Marks): Write a subject-wide duplicate checker across multiple FileSubFolder instances.\n' +
+                    'Question 2 (15 Marks): Design pipe-delimited persistence (`||`) with safe escaping for text files.',
+                },
+              ],
+            },
+            classroomGroups: {
+              'Lab Section B': [
+                {
+                  id: 'notice-cs-1',
+                  title: 'OOP Backend & GUI Integration Demo',
+                  date: '22nd December',
+                  details:
+                    'Demonstrate custom exception handling, plain array management, and app_data.txt reload verification.',
+                  postedBy: 'Teacher Sarah',
+                  pinned: true,
+                  timestamp: 'Dec 09, 2026',
+                },
+              ],
+            },
+            qnaItems: [
+              {
+                id: 'qna-cs-1',
+                question: 'Why do we check duplicates across all FileSubFolder instances in a subject rather than one folder?',
+                refFile: 'Computer Science/LectNote/1',
+                askedBy: 'Student Alex',
+                timestamp: 'Dec 07, 2026 · 05:00 PM',
+                replies: [
+                  {
+                    id: 'rep-cs-1',
+                    author: 'Teacher Sarah',
+                    text: 'Enforcing subject-wide uniqueness prevents ambiguous file references across Lecture Notes, Tutorials, and Exam folders.',
+                    timestamp: 'Dec 07, 2026 · 05:45 PM',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    function normalizeSubjectsList(rawSubjects) {
+      if (!Array.isArray(rawSubjects)) return [];
+      return rawSubjects.map((sub, idx) => {
+        const subName = sub.name || `Subject ${idx + 1}`;
+        const fileSubFolders = {
+          'Lecture Notes': Array.isArray(sub.fileSubFolders?.['Lecture Notes']) ? sub.fileSubFolders['Lecture Notes'] : [],
+          'Tutorials': Array.isArray(sub.fileSubFolders?.['Tutorials']) ? sub.fileSubFolders['Tutorials'] : [],
+          'Exam': Array.isArray(sub.fileSubFolders?.['Exam']) ? sub.fileSubFolders['Exam'] : [],
+        };
+        const classroomGroups =
+          sub.classroomGroups && typeof sub.classroomGroups === 'object' ? { ...sub.classroomGroups } : { 'Lab Section A': [] };
+        const qnaItems = Array.isArray(sub.qnaItems) ? sub.qnaItems : [];
+
+        return {
+          id: sub.id || `subj-${subName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${idx}`,
+          name: subName,
+          code: sub.code || `${subName.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'CRS'}-101`,
+          instructor: sub.instructor || 'Teacher Sarah',
+          fileSubFolders,
+          classroomGroups,
+          qnaItems,
+        };
+      });
+    }
+
+    /**
+     * Converts backend /api/state JSON into the dashboard's subject structure.
+     */
+    function convertBackendStateToSubjects(backendData) {
+      if (!backendData || !Array.isArray(backendData.subjects)) return null;
+      return backendData.subjects.map((bSub, idx) => {
+        const name = bSub.name || `Subject ${idx + 1}`;
+        const fileSubFolders = {
+          'Lecture Notes': [],
+          'Tutorials': [],
+          'Exam': [],
+        };
+        const classroomGroups = {};
+        const qnaItems = [];
+
+        const folders = Array.isArray(bSub.folders) ? bSub.folders : [];
+        folders.forEach((folder, fIdx) => {
+          if (folder.type === 'FILE') {
+            const targetKey = fileSubFolders[folder.name] ? folder.name : 'Lecture Notes';
+            fileSubFolders[targetKey] = (Array.isArray(folder.files) ? folder.files : []).map((f, fileIdx) => ({
+              id: f.id || `bfile-${idx}-${fIdx}-${fileIdx}`,
+              name: f.name,
+              path: f.path || `/uploads/${(f.name || 'file').replace(/[\/\\]+/g, '_')}`,
+              content: f.content || '',
+              uploader: f.uploader || backendData.currentUser || 'Teacher Sarah',
+              timestamp: f.timestamp || 'Synced with Backend',
+              fileFormat: f.fileType || undefined,
+              deviceFileName: f.deviceFileName || '',
+              fileSizeLabel: f.fileSizeLabel || '',
+              mimeType: f.mimeType || '',
+              previewUrl: f.previewUrl || '',
+            }));
+          } else if (folder.type === 'CLASSROOM') {
+            const gName = folder.name || `Group ${fIdx + 1}`;
+            classroomGroups[gName] = (Array.isArray(folder.notices) ? folder.notices : []).map((n, nIdx) => ({
+              id: n.id || `bnotice-${idx}-${fIdx}-${nIdx}`,
+              title: n.title || 'Announcement',
+              date: n.date || '',
+              details: n.details || '',
+              postedBy: n.postedBy || backendData.currentUser || 'Teacher Sarah',
+              pinned: Boolean(n.pinned),
+              timestamp: n.timestamp || 'Synced',
+            }));
+          } else if (folder.type === 'QNA') {
+            (Array.isArray(folder.qna) ? folder.qna : []).forEach((q, qIdx) => {
+              qnaItems.push({
+                id: q.id || `bqna-${idx}-${qIdx}`,
+                question: q.question || '',
+                refFile: q.refFile || `${name}/LectNote/1`,
+                askedBy: q.askedBy || 'Student Alex',
+                timestamp: q.timestamp || 'Synced',
+                replies: (Array.isArray(q.answers) ? q.answers : []).map((a, aIdx) => ({
+                  id: `brep-${idx}-${qIdx}-${aIdx}`,
+                  author: a.by || a.author || 'Teacher Sarah',
+                  text: a.text || '',
+                  timestamp: a.timestamp || 'Synced',
+                })),
+              });
+            });
+          }
+        });
+
+        if (Object.keys(classroomGroups).length === 0) {
+          classroomGroups['Lab Section A'] = [];
+        }
+
+        return {
+          id: `subj-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${idx}`,
+          name,
+          code: `${name.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'CRS'}-101`,
+          instructor: backendData.currentUser || 'Teacher Sarah',
+          fileSubFolders,
+          classroomGroups,
+          qnaItems,
+        };
+      });
+    }
+
+    function loadInitialState() {
+      const seed = createInitialState();
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const restoredSubjects = normalizeSubjectsList(parsed.subjects);
+          const chosenSubjects = restoredSubjects.length > 0 ? restoredSubjects : seed.subjects;
+          const activeSub =
+            chosenSubjects.find((s) => s.id === parsed.selectedSubjectId) || chosenSubjects[0] || null;
+          const activeFolder = parsed.selectedSubFolderName || 'Lecture Notes';
+          const folderFiles = (activeSub && activeSub.fileSubFolders[activeFolder]) || [];
+          const selectedFileExists = folderFiles.some((f) => f.name === parsed.selectedFileKey);
+
+          return {
+            ...seed,
+            currentUser: parsed.currentUser || seed.currentUser,
+            currentRole: parsed.currentRole || seed.currentRole,
+            activeView: parsed.activeView && parsed.activeView !== 'search' ? parsed.activeView : 'subject',
+            selectedSubjectId: activeSub ? activeSub.id : seed.selectedSubjectId,
+            selectedSubFolderName: activeFolder,
+            selectedClassroomName: parsed.selectedClassroomName || 'Lab Section A',
+            selectedFileKey: selectedFileExists ? parsed.selectedFileKey : folderFiles[0]?.name || null,
+            lastSavedAt: parsed.lastSavedAt || 'Restored from local storage',
+            autoSaveCount: typeof parsed.autoSaveCount === 'number' ? parsed.autoSaveCount : 1,
+            subjects: chosenSubjects,
+            toast: null,
+          };
+        }
+      } catch (err) {
+        console.warn('Could not load saved state:', err);
+      }
+      return seed;
+    }
+
+    let state = loadInitialState();
+
+    // -------------------------------------------------------------------------
+    // 1B. DEVICE FILE DETECTION, METADATA & TEXT EXTRACTION HELPERS
+    // -------------------------------------------------------------------------
+    function formatFileSize(bytes) {
+      if (typeof bytes !== 'number' || Number.isNaN(bytes) || bytes <= 0) return '';
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function detectFileFormatCategory(fileName, mimeType) {
+      const lowerName = (fileName || '').toLowerCase();
+      const lowerMime = (mimeType || '').toLowerCase();
+
+      if (lowerName.endsWith('.pdf') || lowerMime.includes('pdf')) {
+        return { label: 'PDF', badgeClass: 'bg-rose-50 text-rose-700 border-rose-200', icon: '📕' };
+      }
+      if (
+        lowerName.endsWith('.gdoc') ||
+        lowerName.endsWith('.docx') ||
+        lowerName.endsWith('.doc') ||
+        lowerMime.includes('wordprocessingml') ||
+        lowerMime.includes('msword') ||
+        lowerMime.includes('vnd.google-apps.document')
+      ) {
+        const docLabel = lowerName.endsWith('.gdoc') || lowerMime.includes('google-apps.document')
+          ? 'Google Doc'
+          : lowerName.endsWith('.doc')
+          ? 'DOC'
+          : 'DOCX';
+        return { label: docLabel, badgeClass: 'bg-blue-50 text-blue-700 border-blue-200', icon: '📘' };
+      }
+      if (
+        lowerName.endsWith('.pptx') ||
+        lowerName.endsWith('.ppt') ||
+        lowerName.endsWith('.odp') ||
+        lowerMime.includes('presentation') ||
+        lowerMime.includes('vnd.google-apps.presentation')
+      ) {
+        const pptLabel = lowerName.endsWith('.ppt') ? 'PPT' : lowerName.endsWith('.odp') ? 'ODP' : 'PPTX';
+        return { label: pptLabel, badgeClass: 'bg-amber-50 text-amber-800 border-amber-200', icon: '📊' };
+      }
+      if (
+        lowerName.endsWith('.csv') ||
+        lowerName.endsWith('.xlsx') ||
+        lowerName.endsWith('.xls') ||
+        lowerName.endsWith('.ods') ||
+        lowerMime.includes('spreadsheet') ||
+        lowerMime.includes('csv')
+      ) {
+        const sheetLabel = lowerName.endsWith('.csv') ? 'CSV' : lowerName.endsWith('.xls') ? 'XLS' : 'XLSX';
+        return { label: sheetLabel, badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200', icon: '📈' };
+      }
+      if (lowerName.endsWith('.md') || lowerName.endsWith('.markdown')) {
+        return { label: 'MD', badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200', icon: '📝' };
+      }
+      if (lowerName.endsWith('.txt') || lowerName.endsWith('.rtf') || lowerMime.startsWith('text/')) {
+        const txtLabel = lowerName.endsWith('.rtf') ? 'RTF' : 'TXT';
+        return { label: txtLabel, badgeClass: 'bg-slate-100 text-slate-700 border-slate-200', icon: '📄' };
+      }
+      if (lowerName.endsWith('.json') || lowerName.endsWith('.xml') || lowerName.endsWith('.html')) {
+        const codeLabel = lowerName.split('.').pop().toUpperCase();
+        return { label: codeLabel, badgeClass: 'bg-violet-50 text-violet-700 border-violet-200', icon: '🧩' };
+      }
+      if (lowerMime.startsWith('image/') || /\.(png|jpg|jpeg|webp|gif|svg)$/i.test(lowerName)) {
+        const imgLabel = (lowerName.split('.').pop() || 'IMG').toUpperCase();
+        return { label: imgLabel, badgeClass: 'bg-cyan-50 text-cyan-700 border-cyan-200', icon: '🖼️' };
+      }
+
+      const ext = lowerName.includes('.') ? lowerName.split('.').pop().toUpperCase().slice(0, 6) : 'FILE';
+      return { label: ext || 'FILE', badgeClass: 'bg-slate-100 text-slate-700 border-slate-200', icon: '📎' };
+    }
+
+    function readFileAsDataUrl(file) {
+      return new Promise((resolve) => {
+        if (!file || file.size > 2.5 * 1024 * 1024) {
+          resolve('');
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function readFileAsText(file) {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => resolve('');
+        reader.readAsText(file);
+      });
+    }
+
+    async function extractReadableContentFromDeviceFile(file, formatInfo) {
+      const sizeText = formatFileSize(file.size) || 'unknown size';
+      const mimeText = file.type || 'application/octet-stream';
+      const rawText = await readFileAsText(file);
+
+      const isReadableText =
+        /\.(txt|md|markdown|csv|tsv|json|xml|html|htm|rtf|gdoc|py|java|js|ts|css|c|cpp|h|sql|yaml|yml|log)$/i.test(file.name) ||
+        mimeText.startsWith('text/') ||
+        mimeText.includes('json') ||
+        mimeText.includes('xml');
+
+      if (isReadableText && rawText) {
+        const printableRatio =
+          rawText.split('').filter((ch) => ch.charCodeAt(0) >= 32 || ch === '\n' || ch === '\r' || ch === '\t').length /
+          Math.max(1, rawText.length);
+        if (printableRatio > 0.85) {
+          return rawText.slice(0, 12000);
+        }
+      }
+
+      if (rawText) {
+        const asciiRuns = rawText
+          .replace(/[^\x20-\x7E\r\n]+/g, ' ')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+        const filteredWords = asciiRuns
+          .split(' ')
+          .filter((token) => /^[A-Za-z0-9.,:;!?()\-/'"@&+#%]{3,}$/.test(token))
+          .slice(0, 180)
+          .join(' ');
+
+        if (filteredWords.length >= 40) {
+          return (
+            `[${formatInfo.label} FILE ATTACHED: ${file.name} (${sizeText})]\n` +
+            `============================================================\n` +
+            `Extracted Text Preview:\n${filteredWords}\n\n` +
+            `Note: You can edit or append full notes, slide summaries, or links below before uploading.`
+          );
+        }
+      }
+
+      return (
+        `[${formatInfo.label} FILE ATTACHED: ${file.name} (${sizeText} · ${mimeText})]\n` +
+        `====================================================================\n` +
+        `Binary ${formatInfo.label} document attached from local device.\n` +
+        `Use "Download / Open File" inside the Public File Viewer to inspect the original file,\n` +
+        `or type/paste study notes and key points here for instant public reading.`
+      );
+    }
+
+    async function handleDeviceFileSelection(fileList) {
+      const file = fileList && fileList[0];
+      if (!file) return;
+
+      const sub = getSelectedSubject();
+      const subName = sub ? sub.name : 'Biology';
+      const folderName = state.selectedSubFolderName;
+      const formatInfo = detectFileFormatCategory(file.name, file.type);
+      const sizeLabel = formatFileSize(file.size);
+      const cleanSlug = file.name
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+
+      state.uploadForm.extracting = true;
+      state.uploadForm.error = null;
+      state.uploadForm.deviceFileName = file.name;
+      state.uploadForm.fileFormat = formatInfo.label;
+      state.uploadForm.fileSizeLabel = sizeLabel;
+      state.uploadForm.mimeType = file.type || 'application/octet-stream';
+      state.uploadForm.path = `/uploads/${cleanSlug || 'document'}`;
+      render();
+
+      const [extractedContent, dataUrl] = await Promise.all([
+        extractReadableContentFromDeviceFile(file, formatInfo),
+        readFileAsDataUrl(file),
+      ]);
+
+      const nextNum = ((sub?.fileSubFolders[folderName]?.length) || 0) + 1;
+      let suggestedName = state.uploadForm.name;
+      if (!suggestedName || !suggestedName.trim()) {
+        if (folderName === 'Lecture Notes') suggestedName = `${subName}/LectNote/${nextNum}`;
+        else if (folderName === 'Tutorials') suggestedName = `${subName}/Tutorial/${nextNum}`;
+        else if (folderName === 'Exam') suggestedName = `Exam Paper/${subName}/2026/1.${nextNum}`;
+      }
+
+      state.uploadForm.name = suggestedName;
+      state.uploadForm.content = extractedContent;
+      state.uploadForm.previewUrl = dataUrl;
+      state.uploadForm.extracting = false;
+      render();
+      showToast('info', `Attached "${file.name}" (${formatInfo.label}) from device.`);
+    }
+
+    function handleUploadDragOver(event) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!state.uploadForm.isDragging) {
+        state.uploadForm.isDragging = true;
+        render();
+      }
+    }
+
+    function handleUploadDragLeave(event) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (state.uploadForm.isDragging) {
+        state.uploadForm.isDragging = false;
+        render();
+      }
+    }
+
+    function handleUploadDrop(event) {
+      event.preventDefault();
+      event.stopPropagation();
+      state.uploadForm.isDragging = false;
+      const files = event.dataTransfer && event.dataTransfer.files;
+      if (files && files.length > 0) {
+        handleDeviceFileSelection(files);
+      } else {
+        render();
+      }
+    }
+
+    function clearAttachedDeviceFile() {
+      state.uploadForm.deviceFileName = '';
+      state.uploadForm.fileFormat = 'Document';
+      state.uploadForm.fileSizeLabel = '';
+      state.uploadForm.mimeType = '';
+      state.uploadForm.previewUrl = '';
+      render();
+    }
+
+    function triggerDownloadAttachedFile(fileName) {
+      const sub = getSelectedSubject();
+      const files = (sub && sub.fileSubFolders[state.selectedSubFolderName]) || [];
+      const found =
+        (state.modals.viewFile && state.modals.viewFile.name === fileName
+          ? state.modals.viewFile
+          : files.find((f) => f.name === fileName)) || null;
+
+      if (!found) return;
+
+      const downloadName = found.deviceFileName || `${found.name.replace(/[\/\\]+/g, '_')}.txt`;
+      const link = document.createElement('a');
+
+      if (found.previewUrl) {
+        link.href = found.previewUrl;
+      } else {
+        const blob = new Blob([found.content || ''], { type: 'text/plain;charset=utf-8' });
+        link.href = URL.createObjectURL(blob);
+      }
+
+      link.download = downloadName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      showToast('success', `Downloading "${downloadName}".`);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. BACKEND BUSINESS RULES & VALIDATORS
+    // -------------------------------------------------------------------------
+    function getSelectedSubject() {
+      return state.subjects.find((s) => s.id === state.selectedSubjectId) || state.subjects[0] || null;
+    }
+
+    function escapeRegExp(str) {
+      return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+
+    function validateFileNameFormat(subjectName, subFolderName, fileName) {
+      const trimmed = (fileName || '').trim();
+      const subjPattern = escapeRegExp(subjectName);
+
+      if (!trimmed) {
+        throw {
+          name: 'InvalidFileFormatException',
+          message: `InvalidFileFormatException: File name cannot be empty. Expected format for ${subFolderName}: ${getExpectedFormatHint(subjectName, subFolderName)}`,
+        };
+      }
+
+      if (subFolderName === 'Lecture Notes') {
+        const regex = new RegExp(`^${subjPattern}\\/LectNote\\/\\d+$`, 'i');
+        if (!regex.test(trimmed)) {
+          throw {
+            name: 'InvalidFileFormatException',
+            message: `InvalidFileFormatException: "${trimmed}" does not match required format "${subjectName}/LectNote/<N>" (e.g., ${subjectName}/LectNote/3).`,
+          };
+        }
+      } else if (subFolderName === 'Tutorials') {
+        const regex = new RegExp(`^${subjPattern}\\/Tutorial\\/\\d+$`, 'i');
+        if (!regex.test(trimmed)) {
+          throw {
+            name: 'InvalidFileFormatException',
+            message: `InvalidFileFormatException: "${trimmed}" does not match required format "${subjectName}/Tutorial/<N>" (e.g., ${subjectName}/Tutorial/2).`,
+          };
+        }
+      } else if (subFolderName === 'Exam') {
+        const regex = new RegExp(`^Exam Paper\\/${subjPattern}\\/\\d{4}\\/\\d+\\.\\d+$`, 'i');
+        if (!regex.test(trimmed)) {
+          throw {
+            name: 'InvalidFileFormatException',
+            message: `InvalidFileFormatException: "${trimmed}" does not match required format "Exam Paper/${subjectName}/<Year>/<Ver>" (e.g., Exam Paper/${subjectName}/2026/1.1).`,
+          };
+        }
+      }
+    }
+
+    function getExpectedFormatHint(subjectName, subFolderName) {
+      if (subFolderName === 'Lecture Notes') return `${subjectName}/LectNote/<N>`;
+      if (subFolderName === 'Tutorials') return `${subjectName}/Tutorial/<N>`;
+      if (subFolderName === 'Exam') return `Exam Paper/${subjectName}/<Year>/<Ver>`;
+      return `${subjectName}/<Folder>/<ID>`;
+    }
+
+    function getExampleFormat(subjectName, subFolderName) {
+      if (subFolderName === 'Lecture Notes') return `${subjectName}/LectNote/3`;
+      if (subFolderName === 'Tutorials') return `${subjectName}/Tutorial/2`;
+      if (subFolderName === 'Exam') return `Exam Paper/${subjectName}/2026/1.1`;
+      return `${subjectName}/LectNote/1`;
+    }
+
+    function findDuplicateInSubject(subject, fileName) {
+      const target = (fileName || '').trim().toLowerCase();
+      if (!target || !subject) return null;
+
+      for (const [folderName, files] of Object.entries(subject.fileSubFolders)) {
+        const found = files.find((f) => f.name.trim().toLowerCase() === target);
+        if (found) {
+          return { folderName, file: found };
+        }
+      }
+      return null;
+    }
+
+    function validateQnAReference(subjectName, refFile) {
+      const trimmed = (refFile || '').trim();
+      const subjPattern = escapeRegExp(subjectName);
+      const regex = new RegExp(`^${subjPattern}\\/(LectNote|Tutorial)\\/\\d+$`, 'i');
+      if (!regex.test(trimmed)) {
+        throw {
+          name: 'InvalidFileFormatException',
+          message: `InvalidFileFormatException: Reference "${trimmed || '(empty)'}" must follow "${subjectName}/LectNote/<N>" or "${subjectName}/Tutorial/<N>".`,
+        };
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. PERSISTENCE & BACKEND SYNC HELPERS (localStorage + Java Backend)
+    // -------------------------------------------------------------------------
+    function showToast(type, message) {
+      state.toast = { type, message };
+      render();
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => {
+        state.toast = null;
+        render();
+      }, 3600);
+    }
+
+    function writeLocalStorageSnapshot(reason = 'Auto-saved') {
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      state.lastSavedAt = `${reason} · ${timeStr}`;
+      state.autoSaveCount += 1;
+
+      const payload = {
+        currentUser: state.currentUser,
+        currentRole: state.currentRole,
+        activeView: state.activeView && state.activeView !== 'search' ? state.activeView : 'subject',
+        selectedSubjectId: state.selectedSubjectId,
+        selectedSubFolderName: state.selectedSubFolderName,
+        selectedClassroomName: state.selectedClassroomName,
+        selectedFileKey: state.selectedFileKey,
+        lastSavedAt: state.lastSavedAt,
+        autoSaveCount: state.autoSaveCount,
+        subjects: state.subjects,
+      };
+
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        return true;
+      } catch (err) {
+        // Fallback if large previewUrl data URL exceeds localStorage quota
+        try {
+          const compactSubjects = state.subjects.map((sub) => {
+            const cleanFolders = {};
+            for (const [fName, files] of Object.entries(sub.fileSubFolders)) {
+              cleanFolders[fName] = files.map((file) => ({
+                ...file,
+                previewUrl: '',
+              }));
+            }
+            return { ...sub, fileSubFolders: cleanFolders };
+          });
+          localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify({
+              ...payload,
+              subjects: compactSubjects,
+            })
+          );
+          return true;
+        } catch (innerErr) {
+          console.warn('Storage error:', innerErr);
+          return false;
+        }
+      }
+    }
+
+    async function syncFileUploadToBackend(subjectName, folderName, fileObj) {
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/files`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            subject: subjectName,
+            folder: folderName,
+            fileName: fileObj.name,
+            path: fileObj.path,
+            fileType: fileObj.fileFormat || 'DOC',
+            content: fileObj.content,
+            uploader: fileObj.uploader,
+            timestamp: fileObj.timestamp,
+          }),
+        });
+        if (res.ok) {
+          await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' }).catch(() => {});
+        }
+      } catch (_) {
+        // Backend optional when running standalone in browser
+      }
+    }
+
+    async function syncDeleteFileToBackend(subjectName, folderName, fileName) {
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/files`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            subject: subjectName,
+            folder: folderName,
+            fileName,
+          }),
+        });
+        if (res.ok) {
+          await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    async function syncSubjectCreateToBackend(name) {
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/subjects`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name }),
+        });
+        if (res.ok) {
+          await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    async function syncGroupCreateToBackend(subjectName, groupName) {
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/groups`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ subject: subjectName, groupName }),
+        });
+        if (res.ok) {
+          await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    async function syncNoticeCreateToBackend(subjectName, groupName, noticeObj) {
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/notices`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            subject: subjectName,
+            group: groupName,
+            title: noticeObj.title,
+            date: noticeObj.date,
+            details: noticeObj.details,
+            pinned: noticeObj.pinned,
+            postedBy: noticeObj.postedBy,
+          }),
+        });
+        if (res.ok) {
+          await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    async function syncNoticePinToggleToBackend(subjectName, groupName, index) {
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/notices`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            subject: subjectName,
+            group: groupName,
+            index,
+          }),
+        });
+        if (res.ok) {
+          await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    async function syncAskQuestionToBackend(subjectName, refFile, question, askedBy) {
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/qna`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'ask',
+            subject: subjectName,
+            refFile,
+            question,
+            askedBy,
+          }),
+        });
+        if (res.ok) {
+          await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    async function syncAnswerToBackend(subjectName, index, answer, answeredBy) {
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/qna`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'answer',
+            subject: subjectName,
+            index,
+            answer,
+            answeredBy,
+          }),
+        });
+        if (res.ok) {
+          await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    async function persistState(reason = 'Auto-saved', syncOption = null) {
+      writeLocalStorageSnapshot(reason);
+
+      if (syncOption === 'triggerSaveEndpoint') {
+        try {
+          await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' });
+        } catch (_) {}
+      } else if (syncOption && typeof syncOption === 'function') {
+        await syncOption();
+      }
+    }
+
+    /**
+     * Triggered by dedicated Save button in toolbar / quick save actions.
+     */
+    async function saveWorkspaceNow(showFeedback = true) {
+      writeLocalStorageSnapshot('Saved manually');
+      let backendSynced = false;
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/save`, { method: 'POST' });
+        backendSynced = res.ok;
+      } catch (_) {
+        backendSynced = false;
+      }
+
+      if (showFeedback) {
+        showToast(
+          'success',
+          backendSynced
+            ? 'Saved all files & changes to browser storage and Java backend (app_data.txt).'
+            : 'Saved all files & workspace changes — kept across page reloads.'
+        );
+      }
+      render();
+    }
+
+    /**
+     * Synchronizes with Java backend on startup when available without wiping newer local uploads.
+     */
+    async function hydrateFromBackendIfAvailable() {
+      try {
+        const res = await fetch(`${BACKEND_API_BASE}/state`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const backendSubjects = convertBackendStateToSubjects(data);
+        if (!backendSubjects || backendSubjects.length === 0) return;
+
+        const hasLocalStorage = Boolean(localStorage.getItem(STORAGE_KEY));
+        if (!hasLocalStorage) {
+          state.subjects = backendSubjects;
+          if (data.currentUser) {
+            state.currentUser = data.currentUser.replace(/\s*\((Teacher|Student|User)\)\s*$/i, '').trim() || state.currentUser;
+          }
+          const activeSub = getSelectedSubject();
+          if (activeSub) state.selectedSubjectId = activeSub.id;
+          writeLocalStorageSnapshot('Synced from backend');
+          render();
+        } else {
+          // Push any locally uploaded files that aren't yet on backend so both stay aligned
+          for (const sub of state.subjects) {
+            for (const [folderName, files] of Object.entries(sub.fileSubFolders)) {
+              for (const f of files) {
+                const existsOnBackend = backendSubjects.some(
+                  (bs) =>
+                    bs.name.toLowerCase() === sub.name.toLowerCase() &&
+                    (bs.fileSubFolders[folderName] || []).some(
+                      (bf) => bf.name.toLowerCase() === f.name.toLowerCase()
+                    )
+                );
+                if (!existsOnBackend) {
+                  await syncFileUploadToBackend(sub.name, folderName, f);
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {
+        // Standalone browser mode uses localStorage seamlessly
+      }
+    }
+
+    /**
+     * Generates a realistic app_data.txt representation matching backend saveData() format.
+     */
+    function generateAppDataTxt() {
+      const lines = [];
+      lines.push(String(state.subjects.length));
+      for (const sub of state.subjects) {
+        lines.push(`SUBJECT:${sub.name}`);
+        for (const [folderName, files] of Object.entries(sub.fileSubFolders)) {
+          for (const f of files) {
+            const cleanContent = (f.content || '').replace(/\r?\n/g, ' \\n ');
+            const fmt = f.fileFormat || detectFileFormatCategory(f.deviceFileName || f.path || f.name, f.mimeType).label;
+            lines.push(`FILE:${folderName}||${f.name}||${f.path}||${cleanContent}||${f.uploader}||${fmt}`);
+          }
+        }
+        for (const [groupName, notices] of Object.entries(sub.classroomGroups)) {
+          lines.push(`CLASSROOM_GROUP:${groupName}`);
+          for (const n of notices) {
+            lines.push(`NOTICE:${groupName}||${n.title}||${n.details}||${n.date}||${n.pinned}||${n.postedBy}`);
+          }
+        }
+        for (const q of sub.qnaItems) {
+          lines.push(`QNA:${q.question}||${q.refFile}||${q.askedBy}`);
+          for (const r of q.replies) {
+            lines.push(`ANSWER:${r.text}||${r.author}`);
+          }
+        }
+      }
+      return lines.join('\n');
+    }
+
+    function copyTextFallback(text) {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        showToast('success', 'Copied app_data.txt contents to clipboard.');
+      } catch (e) {
+        showToast('error', 'Unable to copy automatically in this browser context.');
+      }
+      document.body.removeChild(textarea);
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. AI STUDY ASSISTANT ANALYTICS ENGINE
+    // -------------------------------------------------------------------------
+    function computeStudyStats() {
+      let totalSubjects = state.subjects.length;
+      let totalFiles = 0;
+      let totalNotices = 0;
+      let pinnedNotices = 0;
+      let totalQuestions = 0;
+      let answeredQuestions = 0;
+
+      const perSubject = state.subjects.map((sub) => {
+        const lectCount = (sub.fileSubFolders['Lecture Notes'] || []).length;
+        const tutCount = (sub.fileSubFolders['Tutorials'] || []).length;
+        const examCount = (sub.fileSubFolders['Exam'] || []).length;
+        const subFiles = lectCount + tutCount + examCount;
+        totalFiles += subFiles;
+
+        let subNotices = 0;
+        let subPinned = 0;
+        for (const list of Object.values(sub.classroomGroups)) {
+          subNotices += list.length;
+          subPinned += list.filter((n) => n.pinned).length;
+        }
+        totalNotices += subNotices;
+        pinnedNotices += subPinned;
+
+        const qList = sub.qnaItems || [];
+        const subAnswered = qList.filter((q) => q.replies && q.replies.length > 0).length;
+        totalQuestions += qList.length;
+        answeredQuestions += subAnswered;
+
+        const readiness = Math.min(98, 45 + lectCount * 14 + tutCount * 12 + examCount * 10 + subAnswered * 5);
+
+        return {
+          id: sub.id,
+          name: sub.name,
+          code: sub.code,
+          lectCount,
+          tutCount,
+          examCount,
+          subFiles,
+          subNotices,
+          subPinned,
+          questionCount: qList.length,
+          answeredCount: subAnswered,
+          readiness,
+        };
+      });
+
+      const unansweredCount = totalQuestions - answeredQuestions;
+
+      return {
+        totalSubjects,
+        totalFiles,
+        totalNotices,
+        pinnedNotices,
+        totalQuestions,
+        answeredQuestions,
+        unansweredCount,
+        perSubject,
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. GLOBAL SEARCH ENGINE (SUBJECTS, PUBLIC FILES, CLASSROOM, Q&A)
+    // -------------------------------------------------------------------------
+    function runGlobalSearch(query) {
+      const q = (query || '').trim().toLowerCase();
+      if (!q) return { subjects: [], files: [], notices: [], qna: [] };
+
+      const matchedSubjects = [];
+      const matchedFiles = [];
+      const matchedNotices = [];
+      const matchedQnA = [];
+
+      for (const sub of state.subjects) {
+        if (sub.name.toLowerCase().includes(q) || (sub.code || '').toLowerCase().includes(q)) {
+          matchedSubjects.push(sub);
+        }
+
+        for (const [folderName, files] of Object.entries(sub.fileSubFolders)) {
+          for (const f of files) {
+            if (
+              f.name.toLowerCase().includes(q) ||
+              f.path.toLowerCase().includes(q) ||
+              f.uploader.toLowerCase().includes(q) ||
+              f.content.toLowerCase().includes(q)
+            ) {
+              matchedFiles.push({ subject: sub, folderName, file: f });
+            }
+          }
+        }
+
+        for (const [groupName, notices] of Object.entries(sub.classroomGroups)) {
+          for (const n of notices) {
+            if (
+              n.title.toLowerCase().includes(q) ||
+              n.details.toLowerCase().includes(q) ||
+              n.date.toLowerCase().includes(q) ||
+              groupName.toLowerCase().includes(q)
+            ) {
+              matchedNotices.push({ subject: sub, groupName, notice: n });
+            }
+          }
+        }
+
+        for (const item of sub.qnaItems) {
+          const replyMatch = item.replies.some(
+            (r) => r.text.toLowerCase().includes(q) || r.author.toLowerCase().includes(q)
+          );
+          if (
+            item.question.toLowerCase().includes(q) ||
+            item.refFile.toLowerCase().includes(q) ||
+            item.askedBy.toLowerCase().includes(q) ||
+            replyMatch
+          ) {
+            matchedQnA.push({ subject: sub, item });
+          }
+        }
+      }
+
+      return {
+        subjects: matchedSubjects,
+        files: matchedFiles,
+        notices: matchedNotices,
+        qna: matchedQnA,
+      };
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. UI RENDERERS (HEADER, SIDEBAR, WORKSPACE SCREENS, MODALS)
+    // -------------------------------------------------------------------------
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    function renderTopHeader() {
+      const isTeacher = state.currentUser === 'Teacher Sarah';
+      const isStudent = state.currentUser === 'Student Alex';
+
+      return `
+        <header class="sticky top-0 z-30 bg-white border-b border-slate-200/90 shadow-xs">
+          <div class="max-w-[1600px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <!-- Left: Brand Logo + Public Access Pill -->
+            <div class="flex items-center gap-3 min-w-0">
+              <button
+                onclick="navigateToSubjectDashboard(state.selectedSubjectId)"
+                class="flex items-center gap-2.5 text-left group focus:outline-none"
+                title="Return to CourseHub Subject Dashboard"
+              >
+                <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm group-hover:bg-indigo-700 transition-colors">
+                  <!-- Folder + Academic Cap SVG Icon -->
+                  <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
+                    <path d="m8 13 4-2 4 2-4 2-4-2Z" />
+                    <path d="M10 14v2.5c0 .8 1 1.5 2 1.5s2-.7 2-1.5V14" />
+                  </svg>
+                </div>
+                <div>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-lg font-extrabold tracking-tight text-slate-900">CourseHub</span>
+                    <span class="hidden md:inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                      Drive + LMS
+                    </span>
+                  </div>
+                </div>
+              </button>
+
+              <!-- Public Workspace Badge -->
+              <span
+                class="hidden xl:inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200/80 whitespace-nowrap"
+                title="Public Access: All subjects, files, classroom notices, and Q&A threads are visible to every user"
+              >
+                <span>🌐</span>
+                <span>Public Workspace (All files viewable by all users)</span>
+              </span>
+            </div>
+
+            <!-- Center: Global Search Input -->
+            <div class="flex-1 max-w-md mx-1">
+              <div class="relative flex items-center">
+                <svg class="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <input
+                  id="global-search-input"
+                  type="text"
+                  value="${escapeHtml(state.searchQuery)}"
+                  oninput="handleSearchInput(this.value)"
+                  placeholder="Search subjects, public files, Q&A..."
+                  class="w-full pl-9 pr-16 py-2 text-sm bg-slate-100/80 hover:bg-slate-100 focus:bg-white text-slate-800 placeholder-slate-400 rounded-xl border border-slate-200/90 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 outline-none transition-all"
+                />
+                ${
+                  state.searchQuery
+                    ? `<button
+                        onclick="clearSearch()"
+                        class="absolute right-2.5 text-xs font-medium text-slate-500 hover:text-slate-800 px-1.5 py-0.5 rounded bg-slate-200/70"
+                      >Clear</button>`
+                    : `<span class="hidden sm:inline-block absolute right-3 text-[11px] font-mono text-slate-400">Filter</span>`
+                }
+              </div>
+            </div>
+
+            <!-- Right: Save Button + Active User Switcher Dropdown -->
+            <div class="relative shrink-0 flex items-center gap-2">
+              <button
+                type="button"
+                onclick="saveWorkspaceNow(true)"
+                title="Save all uploaded files and workspace changes so they persist across page reloads"
+                class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              >
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+                  <polyline points="17 21 17 13 7 13 7 21" />
+                  <polyline points="7 3 7 8 15 8" />
+                </svg>
+                <span>Save</span>
+              </button>
+
+              <div class="flex items-center gap-2 bg-slate-50 hover:bg-slate-100/90 border border-slate-200 rounded-xl px-2.5 py-1.5 transition-colors">
+                <div class="w-7 h-7 rounded-lg ${isTeacher ? 'bg-indigo-600 text-white' : 'bg-sky-600 text-white'} flex items-center justify-center text-xs font-bold">
+                  ${escapeHtml(state.currentUser.charAt(0).toUpperCase())}
+                </div>
+                <div class="hidden sm:block text-left leading-tight mr-1">
+                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Active User</div>
+                  <div class="text-xs font-semibold text-slate-800">
+                    ${escapeHtml(state.currentUser)} <span class="text-slate-500 font-normal">(${escapeHtml(state.currentRole)})</span>
+                  </div>
+                </div>
+                <select
+                  aria-label="Switch Active User"
+                  onchange="handleUserSwitchSelect(this.value)"
+                  class="text-xs font-medium bg-white border border-slate-200 rounded-lg px-2 py-1 text-slate-700 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                >
+                  <option value="__current__" selected>Switch User...</option>
+                  <option value="Teacher Sarah|Teacher" ${isTeacher ? '' : ''}>Teacher Sarah (Teacher)</option>
+                  <option value="Student Alex|Student" ${isStudent ? '' : ''}>Student Alex (Student)</option>
+                  <option value="__custom__">+ Custom Username...</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Compact Mobile / Tablet Public Pill Bar -->
+          <div class="xl:hidden bg-emerald-50/80 border-t border-emerald-100 px-4 py-1.5 flex items-center justify-between text-xs text-emerald-800">
+            <span class="font-medium truncate">🌐 Public Workspace (All files viewable by all users)</span>
+            <span class="sm:hidden font-semibold ml-2 shrink-0">${escapeHtml(state.currentUser)}</span>
+          </div>
+        </header>
+      `;
+    }
+
+    function renderSidebar() {
+      const isAiActive = state.activeView === 'ai';
+      return `
+        <aside class="w-full lg:w-72 shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200/90 flex flex-col justify-between">
+          <div class="p-4 space-y-5">
+            <!-- Primary CTA Button -->
+            <button
+              onclick="openAddSubjectModal()"
+              class="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-sm font-semibold shadow-sm transition-all cursor-pointer"
+            >
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span>+ Add New Subject</span>
+            </button>
+
+            <!-- Subject Folders List -->
+            <div>
+              <div class="px-2 mb-2 flex items-center justify-between">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Subject Folders</span>
+                <span class="text-[11px] font-mono text-slate-400">${state.subjects.length}</span>
+              </div>
+              <nav class="space-y-1 max-h-60 lg:max-h-none overflow-y-auto">
+                ${state.subjects
+                  .map((subj) => {
+                    const isSelected =
+                      state.activeView !== 'ai' &&
+                      state.activeView !== 'search' &&
+                      subj.id === state.selectedSubjectId;
+                    const fileTotal = Object.values(subj.fileSubFolders).reduce((acc, arr) => acc + arr.length, 0);
+                    return `
+                      <button
+                        onclick="navigateToSubjectDashboard('${subj.id}')"
+                        class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-medium transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200/80 shadow-2xs'
+                            : 'text-slate-700 hover:bg-slate-100/80 border border-transparent'
+                        }"
+                      >
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <span class="text-base shrink-0">📁</span>
+                          <span class="truncate font-semibold">${escapeHtml(subj.name)}</span>
+                        </div>
+                        <span class="text-[11px] font-mono px-2 py-0.5 rounded-full ${
+                          isSelected ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-500'
+                        }">${fileTotal}f</span>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </nav>
+            </div>
+
+            <!-- AI Study Assistant Navigation Tab -->
+            <div class="pt-2 border-t border-slate-100">
+              <div class="px-2 mb-2">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Intelligence</span>
+              </div>
+              <button
+                onclick="navigateToAI()"
+                class="w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+                  isAiActive
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-700 hover:bg-indigo-50/70 hover:text-indigo-700 border border-slate-200/70 bg-slate-50/60'
+                }"
+              >
+                <div class="flex items-center gap-2.5">
+                  <span class="text-base">🤖</span>
+                  <span>AI Study Assistant</span>
+                </div>
+                <span class="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${
+                  isAiActive ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-700'
+                }">Insights</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Sidebar Footer: Auto-Save Status + Save & Exit & Save Buttons -->
+          <div class="p-4 bg-slate-50/90 border-t border-slate-200/80 space-y-2.5">
+            <div class="flex items-start gap-2 text-xs text-slate-600">
+              <span class="text-sm leading-none mt-0.5">💾</span>
+              <div class="min-w-0">
+                <div class="font-semibold text-slate-700">Auto-Saved to app_data.txt</div>
+                <div class="text-[11px] text-slate-400 truncate">${escapeHtml(state.lastSavedAt)}</div>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onclick="saveWorkspaceNow(true)"
+                class="flex items-center justify-center gap-1 py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              >
+                <span>💾</span>
+                <span>Save Now</span>
+              </button>
+              <button
+                type="button"
+                onclick="openExitSaveModal()"
+                class="flex items-center justify-center gap-1 py-2 px-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300/90 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              >
+                <span>Exit &amp; Save</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+      `;
+    }
+
+    /**
+     * Quick screen switcher strip for effortless navigation across all 4 core screens + AI Assistant.
+     */
+    function renderScreenQuickBar(subject) {
+      const subName = subject ? subject.name : 'Biology';
+      const firstGroup = subject ? Object.keys(subject.classroomGroups)[0] || 'Lab Section A' : 'Lab Section A';
+
+      return `
+        <div class="mb-5 bg-white border border-slate-200/80 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-2">Screens:</span>
+            <button
+              onclick="navigateToSubjectDashboard('${subject ? subject.id : state.selectedSubjectId}')"
+              class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                state.activeView === 'subject'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100/80 text-slate-700 hover:bg-slate-200/70'
+              }"
+            >
+              1. Subject Overview
+            </button>
+            <button
+              onclick="openFileSubFolder('${subName}', 'Lecture Notes')"
+              class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                state.activeView === 'files'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100/80 text-slate-700 hover:bg-slate-200/70'
+              }"
+            >
+              2. File Manager &amp; Viewer
+            </button>
+            <button
+              onclick="openClassroomGroup('${state.selectedClassroomName && subject && subject.classroomGroups[state.selectedClassroomName] ? state.selectedClassroomName : firstGroup}')"
+              class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                state.activeView === 'classroom'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100/80 text-slate-700 hover:bg-slate-200/70'
+              }"
+            >
+              3. Classroom Group
+            </button>
+            <button
+              onclick="openQnAForum()"
+              class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                state.activeView === 'qna'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100/80 text-slate-700 hover:bg-slate-200/70'
+              }"
+            >
+              4. Q&amp;A Forum
+            </button>
+            <button
+              onclick="navigateToAI()"
+              class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                state.activeView === 'ai'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100/80 text-slate-700 hover:bg-slate-200/70'
+              }"
+            >
+              5. AI Assistant
+            </button>
+          </div>
+          <div class="hidden md:flex items-center gap-2 text-[11px] font-mono text-slate-500 px-2">
+            <span>Model:</span>
+            <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">SubjectFolder</span>
+            <span>·</span>
+            <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">Plain Arrays</span>
+          </div>
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // SCREEN 1: SUBJECT DASHBOARD WORKSPACE
+    // -------------------------------------------------------------------------
+    function renderSubjectDashboard(subject) {
+      if (!subject) {
+        return `
+          <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center">
+            <p class="text-slate-600 mb-4">No subject selected. Create a new subject folder to get started.</p>
+            <button onclick="openAddSubjectModal()" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold">+ Add New Subject</button>
+          </div>
+        `;
+      }
+
+      const lectCount = (subject.fileSubFolders['Lecture Notes'] || []).length;
+      const tutCount = (subject.fileSubFolders['Tutorials'] || []).length;
+      const examCount = (subject.fileSubFolders['Exam'] || []).length;
+      const qnaCount = (subject.qnaItems || []).length;
+      const groupEntries = Object.entries(subject.classroomGroups || {});
+
+      return `
+        ${renderScreenQuickBar(subject)}
+
+        <!-- Breadcrumb Trail -->
+        <nav aria-label="Breadcrumb" class="flex items-center gap-1.5 text-xs font-medium text-slate-500 mb-3">
+          <button onclick="navigateToSubjectDashboard('${subject.id}')" class="hover:text-indigo-600 transition-colors cursor-pointer">Home</button>
+          <span>&gt;</span>
+          <button onclick="navigateToSubjectDashboard('${subject.id}')" class="hover:text-indigo-600 transition-colors cursor-pointer">Subjects</button>
+          <span>&gt;</span>
+          <span class="text-slate-900 font-semibold">${escapeHtml(subject.name)}</span>
+        </nav>
+
+        <!-- Subject Header -->
+        <div class="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 mb-6 shadow-card flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div class="flex items-center gap-4">
+            <div class="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-200/80 text-indigo-700 flex items-center justify-center text-2xl shrink-0">
+              📁
+            </div>
+            <div>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 uppercase">
+                  ${escapeHtml(subject.name)}
+                </h1>
+                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                  📁 ${escapeHtml(subject.code || 'COURSE FOLDER')}
+                </span>
+              </div>
+              <p class="text-sm text-slate-500 mt-1">
+                Public course repository · Enforces strict file naming &amp; subject-wide uniqueness rules.
+              </p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 self-start sm:self-center">
+            <button
+              onclick="openFileSubFolder('${escapeHtml(subject.name)}', 'Lecture Notes'); openUploadModal();"
+              class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+            >
+              <span>📤</span>
+              <span>Quick Upload</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 4 Default Sub-Folders Grid -->
+        <section class="mb-8">
+          <div class="flex items-center justify-between mb-3.5">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Default Sub-Folders &amp; Forum</h2>
+            <span class="text-xs text-slate-400">Click any card to open</span>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+            <!-- 1. Lecture Notes Card -->
+            <div
+              onclick="openFileSubFolder('${escapeHtml(subject.name)}', 'Lecture Notes')"
+              class="group bg-white rounded-2xl border border-slate-200/90 hover:border-indigo-400 p-5 shadow-card hover:shadow-cardHover transition-all cursor-pointer flex flex-col justify-between"
+            >
+              <div>
+                <div class="flex items-start justify-between gap-2 mb-3">
+                  <span class="text-2xl">📂</span>
+                  <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200/70">
+                    ${lectCount} ${lectCount === 1 ? 'file' : 'files'}
+                  </span>
+                </div>
+                <h3 class="text-base font-bold text-slate-900 group-hover:text-indigo-700 transition-colors">
+                  Lecture Notes
+                </h3>
+                <p class="text-xs text-slate-500 mt-1">Core slides, weekly readings, and concept summaries.</p>
+              </div>
+              <div class="mt-4 pt-3 border-t border-slate-100">
+                <div class="text-[11px] font-semibold uppercase tracking-wide text-slate-400 mb-1">Strict Naming Rule</div>
+                <code class="inline-block text-xs font-mono bg-slate-100 text-indigo-700 px-2 py-1 rounded-lg border border-slate-200/70">
+                  ${escapeHtml(subject.name)}/LectNote/&lt;N&gt;
+                </code>
+              </div>
+            </div>
+
+            <!-- 2. Tutorials Card -->
+            <div
+              onclick="openFileSubFolder('${escapeHtml(subject.name)}', 'Tutorials')"
+              class="group bg-white rounded-2xl border border-slate-200/90 hover:border-indigo-400 p-5 shadow-card hover:shadow-cardHover transition-all cursor-pointer flex flex-col justify-between"
+            >
+              <div>
+                <div class="flex items-start justify-between gap-2 mb-3">
+                  <span class="text-2xl">📂</span>
+                  <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200/70">
+                    ${tutCount} ${tutCount === 1 ? 'file' : 'files'}
+                  </span>
+                </div>
+                <h3 class="text-base font-bold text-slate-900 group-hover:text-indigo-700 transition-colors">
+                  Tutorials
+                </h3>
+                <p class="text-xs text-slate-500 mt-1">Problem sets, lab guides, and guided practice sheets.</p>
+              </div>
+              <div class="mt-4 pt-3 border-t border-slate-100">
+                <div class="text-[11px] font-semibold uppercase tracking-wide text-slate-400 mb-1">Strict Naming Rule</div>
+                <code class="inline-block text-xs font-mono bg-slate-100 text-blue-700 px-2 py-1 rounded-lg border border-slate-200/70">
+                  ${escapeHtml(subject.name)}/Tutorial/&lt;N&gt;
+                </code>
+              </div>
+            </div>
+
+            <!-- 3. Exam Card -->
+            <div
+              onclick="openFileSubFolder('${escapeHtml(subject.name)}', 'Exam')"
+              class="group bg-white rounded-2xl border border-slate-200/90 hover:border-indigo-400 p-5 shadow-card hover:shadow-cardHover transition-all cursor-pointer flex flex-col justify-between"
+            >
+              <div>
+                <div class="flex items-start justify-between gap-2 mb-3">
+                  <span class="text-2xl">📂</span>
+                  <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-violet-50 text-violet-700 border border-violet-200/70">
+                    ${examCount} ${examCount === 1 ? 'file' : 'files'}
+                  </span>
+                </div>
+                <h3 class="text-base font-bold text-slate-900 group-hover:text-indigo-700 transition-colors">
+                  Exam
+                </h3>
+                <p class="text-xs text-slate-500 mt-1">Past papers, midterms, and versioned exam releases.</p>
+              </div>
+              <div class="mt-4 pt-3 border-t border-slate-100">
+                <div class="text-[11px] font-semibold uppercase tracking-wide text-slate-400 mb-1">Strict Naming Rule</div>
+                <code class="inline-block text-xs font-mono bg-slate-100 text-violet-700 px-2 py-1 rounded-lg border border-slate-200/70">
+                  Exam Paper/${escapeHtml(subject.name)}/&lt;Year&gt;/&lt;Ver&gt;
+                </code>
+              </div>
+            </div>
+
+            <!-- 4. Q&A Forum Card -->
+            <div
+              onclick="openQnAForum()"
+              class="group bg-white rounded-2xl border border-slate-200/90 hover:border-indigo-400 p-5 shadow-card hover:shadow-cardHover transition-all cursor-pointer flex flex-col justify-between"
+            >
+              <div>
+                <div class="flex items-start justify-between gap-2 mb-3">
+                  <span class="text-2xl">❓</span>
+                  <span class="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                    ${qnaCount} ${qnaCount === 1 ? 'question' : 'questions'}
+                  </span>
+                </div>
+                <h3 class="text-base font-bold text-slate-900 group-hover:text-indigo-700 transition-colors">
+                  Q&amp;A Forum
+                </h3>
+                <p class="text-xs text-slate-500 mt-1">Ask file-referenced questions and view threaded instructor replies.</p>
+              </div>
+              <div class="mt-4 pt-3 border-t border-slate-100">
+                <div class="text-[11px] font-semibold uppercase tracking-wide text-slate-400 mb-1">Required Reference</div>
+                <code class="inline-block text-xs font-mono bg-slate-100 text-emerald-800 px-2 py-1 rounded-lg border border-slate-200/70">
+                  ${escapeHtml(subject.name)}/(LectNote|Tutorial)/&lt;N&gt;
+                </code>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Classroom Groups Section -->
+        <section class="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-card">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+            <div>
+              <h2 class="text-lg font-bold text-slate-900 flex items-center gap-2">
+                <span>Classroom Groups</span>
+                <span class="text-xs font-mono font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">${groupEntries.length}</span>
+              </h2>
+              <p class="text-xs text-slate-500 mt-0.5">Custom sections for pinned exam dates, lab reminders, and announcements.</p>
+            </div>
+            <button
+              onclick="openAddClassroomModal()"
+              class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/80 text-xs font-semibold transition-colors cursor-pointer self-start sm:self-auto"
+            >
+              <span>+ Add Custom Classroom Group</span>
+            </button>
+          </div>
+
+          ${
+            groupEntries.length === 0
+              ? `<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
+                  No custom classroom groups yet. Click <strong>"+ Add Custom Classroom Group"</strong> to create one (e.g., "Lab Section A").
+                </div>`
+              : `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  ${groupEntries
+                    .map(([groupName, notices]) => {
+                      const pinnedCount = notices.filter((n) => n.pinned).length;
+                      const nextPinned = notices.find((n) => n.pinned);
+                      return `
+                        <div
+                          onclick="openClassroomGroup('${escapeHtml(groupName)}')"
+                          class="group rounded-xl border border-slate-200/90 hover:border-amber-400 bg-slate-50/50 hover:bg-amber-50/25 p-4 transition-all cursor-pointer flex flex-col justify-between"
+                        >
+                          <div>
+                            <div class="flex items-center justify-between gap-2 mb-2">
+                              <span class="text-sm font-bold text-slate-900 group-hover:text-amber-900 flex items-center gap-1.5">
+                                <span>🏫</span>
+                                <span>${escapeHtml(groupName)}</span>
+                              </span>
+                              <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                                📌 ${pinnedCount} pinned
+                              </span>
+                            </div>
+                            <p class="text-xs text-slate-500">
+                              ${notices.length} ${notices.length === 1 ? 'announcement' : 'announcements'} posted
+                            </p>
+                          </div>
+                          ${
+                            nextPinned
+                              ? `<div class="mt-3 pt-2.5 border-t border-slate-200/70 flex items-center justify-between gap-2 text-xs">
+                                  <span class="font-medium text-slate-700 truncate">📌 ${escapeHtml(nextPinned.title)}</span>
+                                  <span class="shrink-0 font-semibold text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded">📅 ${escapeHtml(nextPinned.date || 'Notice')}</span>
+                                </div>`
+                              : `<div class="mt-3 pt-2.5 border-t border-slate-200/70 text-[11px] text-slate-400">Open group to post notices</div>`
+                          }
+                        </div>
+                      `;
+                    })
+                    .join('')}
+                </div>`
+          }
+        </section>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // SCREEN 2: FILE MANAGEMENT & PUBLIC VIEWER
+    // -------------------------------------------------------------------------
+    function renderFileManagerScreen(subject) {
+      if (!subject) return '';
+      const subFolderName = state.selectedSubFolderName;
+      const files = subject.fileSubFolders[subFolderName] || [];
+      const selectedFile = files.find((f) => f.name === state.selectedFileKey) || files[0] || null;
+      if (selectedFile && state.selectedFileKey !== selectedFile.name) {
+        state.selectedFileKey = selectedFile.name;
+      }
+
+      const expectedRule = getExpectedFormatHint(subject.name, subFolderName);
+      const exampleName = getExampleFormat(subject.name, subFolderName);
+
+      return `
+        ${renderScreenQuickBar(subject)}
+
+        <!-- Breadcrumb -->
+        <nav class="flex items-center gap-1.5 text-xs font-medium text-slate-500 mb-3">
+          <button onclick="navigateToSubjectDashboard('${subject.id}')" class="hover:text-indigo-600 cursor-pointer">Home</button>
+          <span>&gt;</span>
+          <button onclick="navigateToSubjectDashboard('${subject.id}')" class="hover:text-indigo-600 cursor-pointer">${escapeHtml(subject.name)}</button>
+          <span>&gt;</span>
+          <span class="text-slate-900 font-semibold">${escapeHtml(subFolderName)}</span>
+        </nav>
+
+        <!-- Sub-Folder Header + Strict Naming Banner -->
+        <div class="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 mb-5 shadow-card">
+          <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-4">
+            <div class="flex items-center gap-3">
+              <button
+                onclick="navigateToSubjectDashboard('${subject.id}')"
+                class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 transition-colors cursor-pointer"
+                title="Back to Subject Overview"
+              >
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="m15 18-6-6 6-6" />
+                </svg>
+              </button>
+              <div>
+                <div class="flex items-center gap-2">
+                  <span class="text-xl">📂</span>
+                  <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">${escapeHtml(subFolderName)}</h1>
+                  <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">${files.length} files</span>
+                </div>
+                <p class="text-xs text-slate-500 mt-0.5">Subject: <strong>${escapeHtml(subject.name)}</strong> · Publicly readable by all users</p>
+              </div>
+            </div>
+
+            <!-- Sub-Folder Tabs -->
+            <div class="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl self-start md:self-auto">
+              ${['Lecture Notes', 'Tutorials', 'Exam']
+                .map(
+                  (tab) => `
+                  <button
+                    onclick="openFileSubFolder('${escapeHtml(subject.name)}', '${tab}')"
+                    class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      tab === subFolderName
+                        ? 'bg-white text-indigo-700 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }"
+                  >
+                    ${tab}
+                  </button>
+                `
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <!-- Strict Naming Guidelines Banner -->
+          <div class="rounded-xl bg-indigo-50/80 border border-indigo-200/80 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div class="flex items-center gap-2.5 text-xs text-indigo-950">
+              <span class="text-base shrink-0">📐</span>
+              <div>
+                <span class="font-bold">Strict Naming Guideline:</span>
+                <span>File names in <strong>${escapeHtml(subFolderName)}</strong> must match</span>
+                <code class="mx-1 px-2 py-0.5 rounded bg-white text-indigo-700 font-mono font-semibold border border-indigo-200">${escapeHtml(expectedRule)}</code>
+                <span class="text-indigo-700/80">(e.g., <span class="font-mono">${escapeHtml(exampleName)}</span>)</span>
+              </div>
+            </div>
+            <span class="text-[11px] font-semibold text-indigo-700 shrink-0">Subject-wide unique</span>
+          </div>
+        </div>
+
+        <!-- Action Toolbar -->
+        <div class="bg-white rounded-2xl border border-slate-200/90 p-3.5 mb-5 shadow-card flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              onclick="openUploadModal()"
+              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+            >
+              <span>📤</span>
+              <span>Upload File</span>
+            </button>
+
+            <button
+              onclick="openViewFileModalByName('${selectedFile ? escapeHtml(selectedFile.name) : ''}')"
+              ${!selectedFile ? 'disabled' : ''}
+              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                selectedFile
+                  ? 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300 cursor-pointer'
+                  : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+              }"
+            >
+              <span>📖</span>
+              <span>Open &amp; View Content</span>
+            </button>
+
+            <button
+              type="button"
+              onclick="saveWorkspaceNow(true)"
+              class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <span>💾</span>
+              <span>Save Files</span>
+            </button>
+
+            <button
+              onclick="deleteSelectedFile('${selectedFile ? escapeHtml(selectedFile.name) : ''}')"
+              ${!selectedFile ? 'disabled' : ''}
+              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                selectedFile
+                  ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 cursor-pointer'
+                  : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+              }"
+            >
+              <span>🗑</span>
+              <span>Delete File</span>
+            </button>
+          </div>
+
+          <div class="text-xs text-slate-500">
+            ${
+              selectedFile
+                ? `Selected: <span class="font-mono font-semibold text-slate-800">${escapeHtml(selectedFile.name)}</span>`
+                : 'No file selected'
+            }
+          </div>
+        </div>
+
+        <!-- File Table / List -->
+        <div class="bg-white rounded-2xl border border-slate-200/90 shadow-card overflow-hidden">
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <th class="py-3.5 px-4">File Name</th>
+                  <th class="py-3.5 px-4">Uploaded By</th>
+                  <th class="py-3.5 px-4">File Path</th>
+                  <th class="py-3.5 px-4">Format</th>
+                  <th class="py-3.5 px-4 text-right">Quick Actions</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 text-sm">
+                ${
+                  files.length === 0
+                    ? `<tr>
+                        <td colspan="5" class="py-10 px-4 text-center text-slate-500">
+                          No files in <strong>${escapeHtml(subFolderName)}</strong> yet. Click <strong>"📤 Upload File"</strong> to add one.
+                        </td>
+                      </tr>`
+                    : files
+                        .map((f) => {
+                          const isRowSelected = selectedFile && selectedFile.name === f.name;
+                          return `
+                            <tr
+                              onclick="selectFileRow('${escapeHtml(f.name)}')"
+                              class="transition-colors cursor-pointer ${
+                                isRowSelected ? 'bg-indigo-50/60' : 'hover:bg-slate-50/80'
+                              }"
+                            >
+                              <td class="py-3.5 px-4">
+                                <div class="flex items-center gap-2.5">
+                                  <span class="text-base">📄</span>
+                                  <div>
+                                    <div class="font-mono text-xs sm:text-sm font-semibold text-slate-900">${escapeHtml(f.name)}</div>
+                                    <div class="text-[11px] text-slate-400">
+                                      ${escapeHtml(f.timestamp || 'Public File')}
+                                      ${f.deviceFileName ? ` · <span class="text-slate-600 font-medium">${escapeHtml(f.deviceFileName)}</span>` : ''}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td class="py-3.5 px-4">
+                                <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
+                                  ${escapeHtml(f.uploader)}
+                                </span>
+                              </td>
+                              <td class="py-3.5 px-4">
+                                <code class="text-xs font-mono text-slate-600 bg-slate-100/80 px-2 py-1 rounded">${escapeHtml(f.path)}</code>
+                              </td>
+                              <td class="py-3.5 px-4">
+                                ${(() => {
+                                  const meta = detectFileFormatCategory(f.deviceFileName || f.path || f.name, f.mimeType);
+                                  const label = f.fileFormat || meta.label;
+                                  return `
+                                    <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${meta.badgeClass}">
+                                      <span>${meta.icon}</span>
+                                      <span>${escapeHtml(label)}</span>
+                                    </span>
+                                  `;
+                                })()}
+                              </td>
+                              <td class="py-3.5 px-4 text-right whitespace-nowrap" onclick="event.stopPropagation()">
+                                <div class="inline-flex items-center gap-1.5">
+                                  <button
+                                    onclick="openViewFileModalByName('${escapeHtml(f.name)}')"
+                                    class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200/70 transition-colors cursor-pointer"
+                                  >
+                                    📖 View
+                                  </button>
+                                  <button
+                                    onclick="deleteSelectedFile('${escapeHtml(f.name)}')"
+                                    class="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/70 transition-colors cursor-pointer"
+                                  >
+                                    🗑 Delete
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          `;
+                        })
+                        .join('')
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // SCREEN 3: CLASSROOM GROUP SCREEN (ANNOUNCEMENTS & PINNED DATES)
+    // -------------------------------------------------------------------------
+    function renderClassroomGroupScreen(subject) {
+      if (!subject) return '';
+      const groupNames = Object.keys(subject.classroomGroups);
+      if (!subject.classroomGroups[state.selectedClassroomName]) {
+        state.selectedClassroomName = groupNames[0] || 'Lab Section A';
+        if (!subject.classroomGroups[state.selectedClassroomName]) {
+          subject.classroomGroups[state.selectedClassroomName] = [];
+        }
+      }
+
+      const groupName = state.selectedClassroomName;
+      const notices = subject.classroomGroups[groupName] || [];
+      const pinnedNotices = notices.filter((n) => n.pinned);
+      const regularNotices = notices.filter((n) => !n.pinned);
+
+      return `
+        ${renderScreenQuickBar(subject)}
+
+        <!-- Breadcrumb -->
+        <nav class="flex items-center gap-1.5 text-xs font-medium text-slate-500 mb-3">
+          <button onclick="navigateToSubjectDashboard('${subject.id}')" class="hover:text-indigo-600 cursor-pointer">Home</button>
+          <span>&gt;</span>
+          <button onclick="navigateToSubjectDashboard('${subject.id}')" class="hover:text-indigo-600 cursor-pointer">${escapeHtml(subject.name)}</button>
+          <span>&gt;</span>
+          <span class="text-slate-900 font-semibold">${escapeHtml(groupName)}</span>
+        </nav>
+
+        <!-- Classroom Group Header + Action Bar -->
+        <div class="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 mb-6 shadow-card">
+          <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div class="flex items-center gap-3">
+              <button
+                onclick="navigateToSubjectDashboard('${subject.id}')"
+                class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 transition-colors cursor-pointer"
+                title="Back to Subject Overview"
+              >
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <path d="m15 18-6-6 6-6" />
+                </svg>
+              </button>
+              <div>
+                <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 flex items-center gap-2">
+                  <span>🏫</span>
+                  <span>Classroom Group: ${escapeHtml(groupName)}</span>
+                </h1>
+                <p class="text-xs text-slate-500 mt-0.5">
+                  Pinned exam deadlines, lab briefings, and class announcements in <strong>${escapeHtml(subject.name)}</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              ${
+                groupNames.length > 1
+                  ? `<select
+                      onchange="openClassroomGroup(this.value)"
+                      class="text-xs font-semibold bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 text-slate-700 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                    >
+                      ${groupNames
+                        .map(
+                          (g) => `<option value="${escapeHtml(g)}" ${g === groupName ? 'selected' : ''}>🏫 ${escapeHtml(g)}</option>`
+                        )
+                        .join('')}
+                    </select>`
+                  : ''
+              }
+
+              <button
+                onclick="openPostAnnouncementModal()"
+                class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+              >
+                <span>📢</span>
+                <span>Post Announcement / Date</span>
+              </button>
+
+              <button
+                onclick="toggleFirstNoticePin()"
+                class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300/80 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <span>📌</span>
+                <span>Toggle Pin</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pinned Notice Cards (Top Section - Highlighted Amber) -->
+        <section class="mb-7">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
+              <span>📌</span>
+              <span>Pinned Notices &amp; Key Dates (${pinnedNotices.length})</span>
+            </h2>
+          </div>
+
+          ${
+            pinnedNotices.length === 0
+              ? `<div class="rounded-2xl border border-dashed border-amber-300 bg-amber-50/40 p-5 text-xs text-amber-900">
+                  No pinned notices right now. Post an announcement with Pin enabled or click <strong>"📌 Toggle Pin"</strong> on any notice below.
+                </div>`
+              : `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  ${pinnedNotices
+                    .map(
+                      (n) => `
+                      <div class="rounded-2xl bg-[#FFFBEB] border-2 border-amber-300/90 p-5 shadow-card flex flex-col justify-between">
+                        <div>
+                          <div class="flex items-start justify-between gap-2 mb-2.5">
+                            <div class="flex items-center gap-2">
+                              <span class="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-amber-200/80 text-amber-900 text-sm">📌</span>
+                              <span class="text-[11px] font-bold uppercase tracking-wider text-amber-800">Pinned</span>
+                            </div>
+                            ${
+                              n.date
+                                ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-200/90 text-amber-950 border border-amber-300">
+                                    📅 ${escapeHtml(n.date)}
+                                  </span>`
+                                : ''
+                            }
+                          </div>
+                          <h3 class="text-lg font-extrabold text-slate-900 mb-1.5">${escapeHtml(n.title)}</h3>
+                          <p class="text-sm text-slate-700 leading-relaxed">${escapeHtml(n.details)}</p>
+                        </div>
+
+                        <div class="mt-4 pt-3 border-t border-amber-200/80 flex items-center justify-between text-xs">
+                          <span class="text-amber-900/80 font-medium">Posted by <strong>${escapeHtml(n.postedBy)}</strong></span>
+                          <button
+                            onclick="toggleNoticePinById('${n.id}')"
+                            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold transition-colors cursor-pointer"
+                          >
+                            <span>📌</span>
+                            <span>Unpin</span>
+                          </button>
+                        </div>
+                      </div>
+                    `
+                    )
+                    .join('')}
+                </div>`
+          }
+        </section>
+
+        <!-- Other / Unpinned Announcements -->
+        <section>
+          <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 mb-3">
+            Class Updates &amp; Announcements (${regularNotices.length})
+          </h2>
+
+          ${
+            regularNotices.length === 0
+              ? `<div class="bg-white rounded-2xl border border-slate-200/90 p-6 text-center text-xs text-slate-500">
+                  No additional unpinned announcements in this group.
+                </div>`
+              : `<div class="space-y-3">
+                  ${regularNotices
+                    .map(
+                      (n) => `
+                      <div class="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-card flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                        <div class="space-y-1">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="text-sm font-bold text-slate-900">📢 ${escapeHtml(n.title)}</span>
+                            ${
+                              n.date
+                                ? `<span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">📅 ${escapeHtml(n.date)}</span>`
+                                : ''
+                            }
+                          </div>
+                          <p class="text-sm text-slate-600">${escapeHtml(n.details)}</p>
+                          <div class="text-xs text-slate-400">Posted by ${escapeHtml(n.postedBy)} · ${escapeHtml(n.timestamp || 'Recent')}</div>
+                        </div>
+                        <button
+                          onclick="toggleNoticePinById('${n.id}')"
+                          class="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-amber-50 text-slate-700 hover:text-amber-900 border border-slate-200 hover:border-amber-300 text-xs font-semibold transition-colors cursor-pointer self-start sm:self-center"
+                        >
+                          <span>📌</span>
+                          <span>Pin Notice</span>
+                        </button>
+                      </div>
+                    `
+                    )
+                    .join('')}
+                </div>`
+          }
+        </section>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // SCREEN 4: Q&A FORUM SCREEN
+    // -------------------------------------------------------------------------
+    function renderQnAForumScreen(subject) {
+      if (!subject) return '';
+      const qnaList = subject.qnaItems || [];
+
+      return `
+        ${renderScreenQuickBar(subject)}
+
+        <!-- Breadcrumb -->
+        <nav class="flex items-center gap-1.5 text-xs font-medium text-slate-500 mb-3">
+          <button onclick="navigateToSubjectDashboard('${subject.id}')" class="hover:text-indigo-600 cursor-pointer">Home</button>
+          <span>&gt;</span>
+          <button onclick="navigateToSubjectDashboard('${subject.id}')" class="hover:text-indigo-600 cursor-pointer">${escapeHtml(subject.name)}</button>
+          <span>&gt;</span>
+          <span class="text-slate-900 font-semibold">Q&amp;A Forum</span>
+        </nav>
+
+        <!-- Q&A Header & Primary Action Buttons -->
+        <div class="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 mb-6 shadow-card flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div class="flex items-center gap-3">
+            <button
+              onclick="navigateToSubjectDashboard('${subject.id}')"
+              class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 transition-colors cursor-pointer"
+              title="Back to Subject Overview"
+            >
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                <path d="m15 18-6-6 6-6" />
+              </svg>
+            </button>
+            <div>
+              <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900 flex items-center gap-2">
+                <span>❓</span>
+                <span>${escapeHtml(subject.name)} Q&amp;A Forum</span>
+              </h1>
+              <p class="text-xs text-slate-500 mt-0.5">
+                Every question references a required Lecture Note or Tutorial (<code class="font-mono text-indigo-700">${escapeHtml(subject.name)}/(LectNote|Tutorial)/&lt;N&gt;</code>).
+              </p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              onclick="openAskQuestionModal()"
+              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
+            >
+              <span>❓</span>
+              <span>Ask Question</span>
+            </button>
+
+            <button
+              onclick="focusFirstOrOpenAnswerModal()"
+              class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <span>💬</span>
+              <span>Answer Question</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Question Feed List + Threaded Replies -->
+        <div class="space-y-4">
+          ${
+            qnaList.length === 0
+              ? `<div class="bg-white rounded-2xl border border-slate-200/90 p-8 text-center text-sm text-slate-500">
+                  No questions posted yet for <strong>${escapeHtml(subject.name)}</strong>. Click <strong>"❓ Ask Question"</strong> to start a thread.
+                </div>`
+              : qnaList
+                  .map((q, idx) => {
+                    const draftVal = state.replyDrafts[q.id] || '';
+                    return `
+                      <article class="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-card">
+                        <!-- Question Header -->
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/80">
+                            <span>📑</span>
+                            <span>Ref: ${escapeHtml(q.refFile)}</span>
+                          </span>
+                          <span class="text-xs text-slate-400">
+                            Asked by <strong class="text-slate-600">${escapeHtml(q.askedBy)}</strong> · ${escapeHtml(q.timestamp || 'Recently')}
+                          </span>
+                        </div>
+
+                        <!-- Question Title / Body -->
+                        <h3 class="text-base sm:text-lg font-bold text-slate-900 mb-3">
+                          #${idx + 1} — ${escapeHtml(q.question)}
+                        </h3>
+
+                        <!-- Threaded Replies Area -->
+                        <div class="ml-2 sm:ml-4 pl-3.5 sm:pl-4 border-l-2 border-indigo-200 space-y-2.5 mb-4">
+                          ${
+                            q.replies.length === 0
+                              ? `<div class="text-xs italic text-slate-400 py-1">No replies yet. Be the first to answer below.</div>`
+                              : q.replies
+                                  .map(
+                                    (rep) => `
+                                      <div class="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5 text-sm">
+                                        <div class="flex items-center justify-between gap-2 mb-1">
+                                          <span class="text-xs font-bold text-indigo-700">
+                                            💬 [${escapeHtml(rep.author)}]
+                                          </span>
+                                          <span class="text-[11px] text-slate-400">${escapeHtml(rep.timestamp || '')}</span>
+                                        </div>
+                                        <p class="text-slate-700 leading-relaxed">${escapeHtml(rep.text)}</p>
+                                      </div>
+                                    `
+                                  )
+                                  .join('')
+                          }
+                        </div>
+
+                        <!-- Inline Quick Answer Box + Modal Trigger -->
+                        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-slate-100">
+                          <input
+                            type="text"
+                            value="${escapeHtml(draftVal)}"
+                            oninput="updateReplyDraft('${q.id}', this.value)"
+                            onkeydown="if(event.key==='Enter') submitInlineReply('${q.id}')"
+                            placeholder="Write a reply as ${escapeHtml(state.currentUser)}..."
+                            class="flex-1 px-3.5 py-2 text-xs sm:text-sm bg-slate-50 focus:bg-white rounded-xl border border-slate-200 focus:border-indigo-500 outline-none"
+                          />
+                          <button
+                            onclick="submitInlineReply('${q.id}')"
+                            class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                          >
+                            💬 Post Reply
+                          </button>
+                          <button
+                            onclick="openAnswerQuestionModal('${q.id}')"
+                            class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                          >
+                            Expand Box
+                          </button>
+                        </div>
+                      </article>
+                    `;
+                  })
+                  .join('')
+          }
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // AI STUDY ASSISTANT VIEW
+    // -------------------------------------------------------------------------
+    function renderAIStudyAssistant(activeSubject) {
+      const stats = computeStudyStats();
+
+      return `
+        ${renderScreenQuickBar(activeSubject)}
+
+        <div class="bg-gradient-to-r from-indigo-600 via-indigo-700 to-blue-700 rounded-2xl p-6 text-white mb-6 shadow-card">
+          <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div>
+              <div class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/15 text-xs font-semibold mb-2">
+                <span>🤖</span>
+                <span>CourseHub AI Study Assistant</span>
+              </div>
+              <h1 class="text-2xl font-extrabold tracking-tight">Study Statistics &amp; Smart Revision Plan</h1>
+              <p class="text-sm text-indigo-100 mt-1 max-w-2xl">
+                Analyzes uploaded lecture notes, tutorial sheets, exam papers, pinned classroom dates, and open Q&amp;A threads across all subjects.
+              </p>
+            </div>
+            <div class="bg-white/10 border border-white/20 rounded-xl px-4 py-3 text-right shrink-0">
+              <div class="text-[11px] uppercase tracking-wider text-indigo-200 font-semibold">Active Learner</div>
+              <div class="text-sm font-bold">${escapeHtml(state.currentUser)}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- KPI Summary Cards -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <div class="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-card">
+            <div class="text-xs font-semibold text-slate-400 uppercase">Total Public Files</div>
+            <div class="text-2xl font-extrabold text-slate-900 mt-1">${stats.totalFiles}</div>
+            <div class="text-xs text-slate-500 mt-1">Across ${stats.totalSubjects} subjects</div>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-card">
+            <div class="text-xs font-semibold text-slate-400 uppercase">Pinned Deadlines</div>
+            <div class="text-2xl font-extrabold text-amber-600 mt-1">${stats.pinnedNotices}</div>
+            <div class="text-xs text-slate-500 mt-1">Out of ${stats.totalNotices} notices</div>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-card">
+            <div class="text-xs font-semibold text-slate-400 uppercase">Q&amp;A Resolution</div>
+            <div class="text-2xl font-extrabold text-emerald-600 mt-1">${stats.answeredQuestions}/${stats.totalQuestions}</div>
+            <div class="text-xs text-slate-500 mt-1">${stats.unansweredCount} awaiting reply</div>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-card">
+            <div class="text-xs font-semibold text-slate-400 uppercase">Persistence Log</div>
+            <div class="text-2xl font-extrabold text-indigo-600 mt-1">#${state.autoSaveCount}</div>
+            <div class="text-xs text-slate-500 mt-1 truncate">app_data.txt synced</div>
+          </div>
+        </div>
+
+        <!-- Subject Readiness & AI Recommendations -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <!-- Subject Breakdown -->
+          <div class="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-card">
+            <h2 class="text-base font-bold text-slate-900 mb-4">📊 Subject Material Coverage</h2>
+            <div class="space-y-4">
+              ${stats.perSubject
+                .map(
+                  (item) => `
+                  <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <div class="flex items-center justify-between gap-2 mb-1.5">
+                      <button
+                        onclick="navigateToSubjectDashboard('${item.id}')"
+                        class="text-sm font-bold text-indigo-700 hover:underline cursor-pointer"
+                      >
+                        📁 ${escapeHtml(item.name)}
+                      </button>
+                      <span class="text-xs font-mono font-bold text-slate-700">${item.readiness}% Readiness</span>
+                    </div>
+                    <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden mb-2">
+                      <div class="h-full bg-indigo-600 rounded-full" style="width: ${item.readiness}%"></div>
+                    </div>
+                    <div class="flex flex-wrap gap-3 text-[11px] text-slate-600 font-medium">
+                      <span>Notes: <strong>${item.lectCount}</strong></span>
+                      <span>Tutorials: <strong>${item.tutCount}</strong></span>
+                      <span>Exams: <strong>${item.examCount}</strong></span>
+                      <span>Q&amp;A: <strong>${item.answeredCount}/${item.questionCount}</strong></span>
+                    </div>
+                  </div>
+                `
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <!-- Recommended Study Actions -->
+          <div class="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-card flex flex-col justify-between">
+            <div>
+              <h2 class="text-base font-bold text-slate-900 mb-4">💡 Recommended Study Actions</h2>
+              <ul class="space-y-3 text-sm">
+                <li class="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80">
+                  <div class="font-bold text-amber-950">1. Prioritize Pinned Exam Dates</div>
+                  <p class="text-xs text-amber-900/80 mt-0.5">
+                    Review pinned notices in <strong>Lab Section A</strong> ("Midterm Exam — 20th December") and pair each topic with its matching Lecture Note.
+                  </p>
+                </li>
+                <li class="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200/80">
+                  <div class="font-bold text-indigo-950">2. Cross-Check File-Referenced Q&amp;A</div>
+                  <p class="text-xs text-indigo-900/80 mt-0.5">
+                    Open referenced files such as <code class="font-mono bg-white px-1.5 py-0.5 rounded border border-indigo-200">Biology/LectNote/1</code> directly in the Public File Viewer before attempting practice tutorials.
+                  </p>
+                </li>
+                <li class="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
+                  <div class="font-bold text-emerald-950">3. Keep Naming Conventions Consistent</div>
+                  <p class="text-xs text-emerald-900/80 mt-0.5">
+                    Use <code class="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200">&lt;Subject&gt;/LectNote/&lt;N&gt;</code> and <code class="font-mono bg-white px-1.5 py-0.5 rounded border border-emerald-200">Exam Paper/&lt;Subject&gt;/&lt;Year&gt;/&lt;Ver&gt;</code> so Q&amp;A links stay valid.
+                  </p>
+                </li>
+              </ul>
+            </div>
+
+            <div class="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between">
+              <span class="text-xs text-slate-500">Jump straight to active subject forum:</span>
+              <button
+                onclick="openQnAForum()"
+                class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Open Q&amp;A Forum →
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // SEARCH RESULTS VIEW
+    // -------------------------------------------------------------------------
+    function renderSearchResultsScreen() {
+      const results = runGlobalSearch(state.searchQuery);
+      const totalHits =
+        results.subjects.length + results.files.length + results.notices.length + results.qna.length;
+
+      return `
+        <div class="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 mb-6 shadow-card flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="text-xs font-bold uppercase tracking-wider text-indigo-600">Global Search</div>
+            <h1 class="text-xl font-extrabold text-slate-900 mt-0.5">
+              Results for "<span class="text-indigo-700">${escapeHtml(state.searchQuery)}</span>" (${totalHits})
+            </h1>
+          </div>
+          <button
+            onclick="clearSearch()"
+            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+          >
+            Back to Workspace
+          </button>
+        </div>
+
+        ${
+          totalHits === 0
+            ? `<div class="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+                No matching subjects, public files, notices, or Q&amp;A threads found for "<strong>${escapeHtml(state.searchQuery)}</strong>".
+              </div>`
+            : `<div class="space-y-6">
+                ${
+                  results.files.length > 0
+                    ? `<div class="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-card">
+                        <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 mb-3">📄 Public Files (${results.files.length})</h2>
+                        <div class="divide-y divide-slate-100">
+                          ${results.files
+                            .map(
+                              (entry) => `
+                              <div class="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                                <div>
+                                  <div class="font-mono text-sm font-bold text-indigo-700">${escapeHtml(entry.file.name)}</div>
+                                  <div class="text-xs text-slate-500">${escapeHtml(entry.subject.name)} &gt; ${escapeHtml(entry.folderName)} · By ${escapeHtml(entry.file.uploader)}</div>
+                                </div>
+                                <button
+                                  onclick="openSearchFile('${entry.subject.id}', '${escapeHtml(entry.folderName)}', '${escapeHtml(entry.file.name)}')"
+                                  class="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold cursor-pointer self-start sm:self-center"
+                                >
+                                  📖 View File
+                                </button>
+                              </div>
+                            `
+                            )
+                            .join('')}
+                        </div>
+                      </div>`
+                    : ''
+                }
+
+                ${
+                  results.qna.length > 0
+                    ? `<div class="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-card">
+                        <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 mb-3">❓ Q&amp;A Threads (${results.qna.length})</h2>
+                        <div class="space-y-3">
+                          ${results.qna
+                            .map(
+                              (entry) => `
+                              <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                                <div>
+                                  <div class="text-sm font-bold text-slate-900">${escapeHtml(entry.item.question)}</div>
+                                  <div class="text-xs text-slate-500 mt-0.5">${escapeHtml(entry.subject.name)} · 📑 Ref: <span class="font-mono">${escapeHtml(entry.item.refFile)}</span></div>
+                                </div>
+                                <button
+                                  onclick="openSearchQnA('${entry.subject.id}')"
+                                  class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold cursor-pointer self-start sm:self-center"
+                                >
+                                  Open Forum
+                                </button>
+                              </div>
+                            `
+                            )
+                            .join('')}
+                        </div>
+                      </div>`
+                    : ''
+                }
+
+                ${
+                  results.notices.length > 0
+                    ? `<div class="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-card">
+                        <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 mb-3">🏫 Classroom Notices (${results.notices.length})</h2>
+                        <div class="space-y-3">
+                          ${results.notices
+                            .map(
+                              (entry) => `
+                              <div class="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                                <div>
+                                  <div class="text-sm font-bold text-slate-900">${entry.notice.pinned ? '📌 ' : '📢 '}${escapeHtml(entry.notice.title)} ${entry.notice.date ? `<span class="text-xs font-semibold text-amber-800">· 📅 ${escapeHtml(entry.notice.date)}</span>` : ''}</div>
+                                  <div class="text-xs text-slate-600 mt-0.5">${escapeHtml(entry.subject.name)} &gt; ${escapeHtml(entry.groupName)}</div>
+                                </div>
+                                <button
+                                  onclick="openSearchClassroom('${entry.subject.id}', '${escapeHtml(entry.groupName)}')"
+                                  class="px-3 py-1.5 rounded-xl bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-semibold cursor-pointer self-start sm:self-center"
+                                >
+                                  Open Group
+                                </button>
+                              </div>
+                            `
+                            )
+                            .join('')}
+                        </div>
+                      </div>`
+                    : ''
+                }
+
+                ${
+                  results.subjects.length > 0
+                    ? `<div class="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-card">
+                        <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500 mb-3">📁 Subjects (${results.subjects.length})</h2>
+                        <div class="flex flex-wrap gap-2">
+                          ${results.subjects
+                            .map(
+                              (s) => `
+                              <button
+                                onclick="navigateToSubjectDashboard('${s.id}')"
+                                class="px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-sm font-bold cursor-pointer"
+                              >
+                                📁 ${escapeHtml(s.name)}
+                              </button>
+                            `
+                            )
+                            .join('')}
+                        </div>
+                      </div>`
+                    : ''
+                }
+              </div>`
+        }
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. MODALS (PUBLIC FILE VIEWER, FILE UPLOAD + EXCEPTIONS, ADD SUBJECT,
+    //    ADD CLASSROOM GROUP, ASK QUESTION, ANSWER QUESTION, ANNOUNCEMENT, EXIT)
+    // -------------------------------------------------------------------------
+    function renderModals(subject) {
+      const m = state.modals;
+
+      // 1. Public File Viewer Modal
+      if (m.viewFile) {
+        const f = m.viewFile;
+        const formatMeta = detectFileFormatCategory(f.deviceFileName || f.path || f.name, f.mimeType);
+        const displayFormat = f.fileFormat || formatMeta.label;
+        return `
+          <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeModals()">
+            <div class="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full shadow-modal overflow-hidden animate-fade-in" onclick="event.stopPropagation()">
+              <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="text-xl">${formatMeta.icon}</span>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="text-[11px] font-bold uppercase tracking-wider text-indigo-600">Public File Viewer</span>
+                      <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border ${formatMeta.badgeClass}">${escapeHtml(displayFormat)}</span>
+                    </div>
+                    <h3 class="text-base sm:text-lg font-extrabold font-mono text-slate-900 truncate">${escapeHtml(f.name)}</h3>
+                  </div>
+                </div>
+                <button onclick="closeModals()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer">
+                  <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M18 6 6 18M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+
+              <div class="p-6 space-y-4">
+                <!-- Metadata Grid -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-200/80">
+                  <div>
+                    <div class="text-slate-400 font-semibold uppercase text-[10px]">Uploaded By</div>
+                    <div class="font-bold text-slate-800 mt-0.5">${escapeHtml(f.uploader)}</div>
+                  </div>
+                  <div>
+                    <div class="text-slate-400 font-semibold uppercase text-[10px]">Timestamp</div>
+                    <div class="font-semibold text-slate-700 mt-0.5">${escapeHtml(f.timestamp || 'Dec 2026')}</div>
+                  </div>
+                  <div>
+                    <div class="text-slate-400 font-semibold uppercase text-[10px]">File Path</div>
+                    <div class="font-mono font-semibold text-indigo-700 mt-0.5 truncate">${escapeHtml(f.path)}</div>
+                  </div>
+                  <div>
+                    <div class="text-slate-400 font-semibold uppercase text-[10px]">Format &amp; Size</div>
+                    <div class="font-semibold text-slate-700 mt-0.5 truncate">
+                      ${escapeHtml(displayFormat)}${f.fileSizeLabel ? ` · ${escapeHtml(f.fileSizeLabel)}` : ''}
+                    </div>
+                  </div>
+                </div>
+
+                ${
+                  f.deviceFileName
+                    ? `<div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200/80 text-xs">
+                        <div class="text-indigo-950 truncate">
+                          <span class="font-bold">Source File:</span>
+                          <span class="font-mono ml-1">${escapeHtml(f.deviceFileName)}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onclick="triggerDownloadAttachedFile('${escapeHtml(f.name)}')"
+                          class="px-3 py-1 rounded-lg bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold cursor-pointer shrink-0"
+                        >
+                          ⬇ Download / Open File
+                        </button>
+                      </div>`
+                    : ''
+                }
+
+                <!-- Scrollable Text Content Box -->
+                <div>
+                  <div class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">Document Contents (Public Read)</div>
+                  <div class="max-h-72 overflow-y-auto rounded-xl bg-slate-900 text-slate-100 p-4 font-mono text-xs sm:text-sm leading-relaxed whitespace-pre-wrap border border-slate-800">${escapeHtml(f.content)}</div>
+                </div>
+              </div>
+
+              <div class="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+                <span class="text-xs text-slate-500">Accessible to all workspace users</span>
+                <button
+                  onclick="closeModals()"
+                  class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Close Viewer
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      // 2. File Upload Modal (with Real Device File Picker, Drag-and-Drop & Custom Exception Alert Box)
+      if (m.uploadFile && subject) {
+        const subFolderName = state.selectedSubFolderName;
+        const ruleHint = getExpectedFormatHint(subject.name, subFolderName);
+        const sampleValid = getExampleFormat(subject.name, subFolderName);
+        const existingFirstFile =
+          (subject.fileSubFolders['Lecture Notes'] && subject.fileSubFolders['Lecture Notes'][0]?.name) ||
+          `${subject.name}/LectNote/1`;
+        const dragActive = Boolean(state.uploadForm.isDragging);
+
+        return `
+          <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeModals()">
+            <div class="bg-white rounded-2xl border border-slate-200 max-w-xl w-full shadow-modal overflow-hidden animate-fade-in max-h-[92vh] flex flex-col" onclick="event.stopPropagation()">
+              <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
+                <div>
+                  <div class="text-[11px] font-bold uppercase tracking-wider text-indigo-600">Upload to ${escapeHtml(subFolderName)}</div>
+                  <h3 class="text-lg font-extrabold text-slate-900">📤 Upload Public File (${escapeHtml(subject.name)})</h3>
+                </div>
+                <button onclick="closeModals()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer">
+                  <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M18 6 6 18M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+
+              <form onsubmit="handleUploadFileSubmit(event)" class="p-6 space-y-4 overflow-y-auto">
+                <!-- Custom Exception Alert Box (Red/Rose) -->
+                ${
+                  state.uploadForm.error
+                    ? `<div role="alert" class="rounded-xl bg-[#FFF1F2] border-2 border-rose-300 p-3.5 text-rose-900">
+                        <div class="flex items-start gap-2.5">
+                          <span class="text-base shrink-0 mt-0.5">❌</span>
+                          <div class="text-xs sm:text-sm leading-snug">
+                            <div class="font-extrabold text-rose-800">${escapeHtml(state.uploadForm.error.type)}</div>
+                            <div class="mt-0.5 font-medium">${escapeHtml(state.uploadForm.error.message)}</div>
+                          </div>
+                        </div>
+                      </div>`
+                    : ''
+                }
+
+                <!-- Local Device File Picker & Drag-and-Drop Zone -->
+                <div
+                  ondragover="handleUploadDragOver(event)"
+                  ondragleave="handleUploadDragLeave(event)"
+                  ondrop="handleUploadDrop(event)"
+                  class="rounded-xl border-2 border-dashed p-4 transition-all ${
+                    dragActive
+                      ? 'border-indigo-500 bg-indigo-50/90'
+                      : 'border-slate-300 bg-slate-50/80 hover:border-indigo-400 hover:bg-indigo-50/40'
+                  }"
+                >
+                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div class="space-y-1">
+                      <div class="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span>💻</span>
+                        <span>Choose File from Device or Drag &amp; Drop</span>
+                      </div>
+                      <p class="text-[11px] text-slate-500 leading-relaxed">
+                        Supports <strong>PDF</strong>, <strong>Google Docs / DOCX / DOC / GDOC</strong>, <strong>PPT / PPTX</strong>, <strong>TXT / MD / CSV / XLSX</strong>, diagrams &amp; more.
+                      </p>
+                    </div>
+                    <label class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-300 text-xs font-semibold shadow-2xs cursor-pointer shrink-0">
+                      <span>Browse Device</span>
+                      <input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.gdoc,.ppt,.pptx,.odp,.txt,.md,.markdown,.csv,.tsv,.xlsx,.xls,.ods,.rtf,.json,.xml,.html,.png,.jpg,.jpeg,.webp,.gif,.svg,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/*"
+                        onchange="handleDeviceFileSelection(this.files); this.value='';"
+                        class="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  ${
+                    state.uploadForm.extracting
+                      ? `<div class="mt-3 text-xs font-semibold text-indigo-700 flex items-center gap-2">
+                          <span>⏳</span>
+                          <span>Reading file metadata and extracting readable text...</span>
+                        </div>`
+                      : state.uploadForm.deviceFileName
+                      ? `<div class="mt-3 pt-3 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div class="flex items-center gap-2 min-w-0">
+                            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                              ${escapeHtml(state.uploadForm.fileFormat || 'FILE')}
+                            </span>
+                            <span class="font-mono font-semibold text-slate-800 truncate">${escapeHtml(state.uploadForm.deviceFileName)}</span>
+                            ${
+                              state.uploadForm.fileSizeLabel
+                                ? `<span class="text-slate-400 font-mono">(${escapeHtml(state.uploadForm.fileSizeLabel)})</span>`
+                                : ''
+                            }
+                          </div>
+                          <button
+                            type="button"
+                            onclick="clearAttachedDeviceFile()"
+                            class="text-[11px] font-semibold text-rose-600 hover:text-rose-800 cursor-pointer"
+                          >
+                            Remove file
+                          </button>
+                        </div>`
+                      : ''
+                  }
+                </div>
+
+                <!-- Helper buttons to quickly test valid or exception cases -->
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span class="text-slate-400 font-semibold">Quick test:</span>
+                  <button
+                    type="button"
+                    onclick="fillUploadPreset('valid', '${escapeHtml(sampleValid)}')"
+                    class="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold cursor-pointer"
+                  >
+                    Valid Name
+                  </button>
+                  <button
+                    type="button"
+                    onclick="fillUploadPreset('format_err', 'bad_filename_123')"
+                    class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
+                  >
+                    Trigger InvalidFileFormatException
+                  </button>
+                  <button
+                    type="button"
+                    onclick="fillUploadPreset('dup_err', '${escapeHtml(existingFirstFile)}')"
+                    class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer"
+                  >
+                    Trigger DuplicateFileException
+                  </button>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">
+                    File Name <span class="font-mono font-normal text-indigo-600">(Required: ${escapeHtml(ruleHint)})</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value="${escapeHtml(state.uploadForm.name)}"
+                    oninput="state.uploadForm.name = this.value; state.uploadForm.error = null;"
+                    placeholder="${escapeHtml(sampleValid)}"
+                    class="w-full px-3.5 py-2 text-sm font-mono rounded-xl border border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">File Path</label>
+                  <input
+                    type="text"
+                    required
+                    value="${escapeHtml(state.uploadForm.path)}"
+                    oninput="state.uploadForm.path = this.value"
+                    placeholder="/uploads/lecture_slides.pptx"
+                    class="w-full px-3.5 py-2 text-sm font-mono rounded-xl border border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">File Content (Readable by all users)</label>
+                  <textarea
+                    rows="4"
+                    required
+                    value="${escapeHtml(state.uploadForm.content)}"
+                    oninput="state.uploadForm.content = this.value"
+                    placeholder="Extracted text, Google Docs link/notes, slide summary, or lecture text..."
+                    class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 outline-none"
+                  >${escapeHtml(state.uploadForm.content)}</textarea>
+                </div>
+
+                <div class="pt-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onclick="closeModals()"
+                    class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-2xs cursor-pointer"
+                  >
+                    Upload &amp; Save
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // 3. Add New Subject Modal
+      if (m.addSubject) {
+        return `
+          <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeModals()">
+            <div class="bg-white rounded-2xl border border-slate-200 max-w-md w-full shadow-modal overflow-hidden animate-fade-in" onclick="event.stopPropagation()">
+              <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <h3 class="text-lg font-extrabold text-slate-900">📁 Add New Subject Folder</h3>
+                <button onclick="closeModals()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+              </div>
+              <form onsubmit="handleAddSubjectSubmit(event)" class="p-6 space-y-4">
+                <p class="text-xs text-slate-500">
+                  Automatically initializes <strong>Lecture Notes</strong>, <strong>Tutorials</strong>, <strong>Exam</strong>, and <strong>Q&amp;A</strong> sub-folders.
+                </p>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Subject Name</label>
+                  <input
+                    type="text"
+                    required
+                    autofocus
+                    value="${escapeHtml(state.newSubjectName)}"
+                    oninput="state.newSubjectName = this.value"
+                    placeholder="e.g., Chemistry or Linear Algebra"
+                    class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:border-indigo-500 outline-none"
+                  />
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                  <button type="button" onclick="closeModals()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+                  <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer">Create Subject</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // 4. Add Custom Classroom Group Modal
+      if (m.addClassroom && subject) {
+        return `
+          <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeModals()">
+            <div class="bg-white rounded-2xl border border-slate-200 max-w-md w-full shadow-modal overflow-hidden animate-fade-in" onclick="event.stopPropagation()">
+              <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <h3 class="text-lg font-extrabold text-slate-900">🏫 Add Custom Classroom Group</h3>
+                <button onclick="closeModals()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+              </div>
+              <form onsubmit="handleAddClassroomSubmit(event)" class="p-6 space-y-4">
+                <p class="text-xs text-slate-500">Create a dedicated announcement &amp; pinned-date board under <strong>${escapeHtml(subject.name)}</strong>.</p>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Group Name</label>
+                  <input
+                    type="text"
+                    required
+                    autofocus
+                    value="${escapeHtml(state.newClassroomName)}"
+                    oninput="state.newClassroomName = this.value"
+                    placeholder="e.g., Lab Section B or Study Group 2"
+                    class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:border-indigo-500 outline-none"
+                  />
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                  <button type="button" onclick="closeModals()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+                  <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer">Add Group</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // 5. Post Announcement / Pinned Date Modal
+      if (m.postAnnouncement && subject) {
+        return `
+          <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeModals()">
+            <div class="bg-white rounded-2xl border border-slate-200 max-w-lg w-full shadow-modal overflow-hidden animate-fade-in" onclick="event.stopPropagation()">
+              <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <h3 class="text-lg font-extrabold text-slate-900">📢 Post Announcement / Date</h3>
+                <button onclick="closeModals()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+              </div>
+              <form onsubmit="handlePostAnnouncementSubmit(event)" class="p-6 space-y-4">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Title</label>
+                  <input
+                    type="text"
+                    required
+                    value="${escapeHtml(state.announcementForm.title)}"
+                    oninput="state.announcementForm.title = this.value"
+                    placeholder="e.g., Final Lab Assessment"
+                    class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:border-indigo-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Date / Deadline Badge</label>
+                  <input
+                    type="text"
+                    value="${escapeHtml(state.announcementForm.date)}"
+                    oninput="state.announcementForm.date = this.value"
+                    placeholder="e.g., 28th December"
+                    class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:border-indigo-500 outline-none"
+                  />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Details Summary</label>
+                  <textarea
+                    rows="3"
+                    required
+                    value="${escapeHtml(state.announcementForm.details)}"
+                    oninput="state.announcementForm.details = this.value"
+                    placeholder="Provide exam rules, room number, or key instructions..."
+                    class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:border-indigo-500 outline-none"
+                  >${escapeHtml(state.announcementForm.details)}</textarea>
+                </div>
+                <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    ${state.announcementForm.pinned ? 'checked' : ''}
+                    onchange="state.announcementForm.pinned = this.checked"
+                    class="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  <span>📌 Pin this notice to the top section</span>
+                </label>
+                <div class="flex justify-end gap-2 pt-2">
+                  <button type="button" onclick="closeModals()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+                  <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer">Publish Notice</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // 6. Ask Question Modal (with Target File Format Validation)
+      if (m.askQuestion && subject) {
+        return `
+          <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeModals()">
+            <div class="bg-white rounded-2xl border border-slate-200 max-w-lg w-full shadow-modal overflow-hidden animate-fade-in" onclick="event.stopPropagation()">
+              <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <h3 class="text-lg font-extrabold text-slate-900">❓ Ask Question (${escapeHtml(subject.name)})</h3>
+                <button onclick="closeModals()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+              </div>
+              <form onsubmit="handleAskQuestionSubmit(event)" class="p-6 space-y-4">
+                ${
+                  state.qnaForm.error
+                    ? `<div role="alert" class="rounded-xl bg-[#FFF1F2] border-2 border-rose-300 p-3.5 text-rose-900 text-xs sm:text-sm">
+                        <div class="font-extrabold text-rose-800">❌ ${escapeHtml(state.qnaForm.error.type)}</div>
+                        <div class="mt-0.5">${escapeHtml(state.qnaForm.error.message)}</div>
+                      </div>`
+                    : ''
+                }
+
+                <div class="flex items-center gap-2 text-[11px]">
+                  <span class="text-slate-400 font-semibold">Preset:</span>
+                  <button
+                    type="button"
+                    onclick="state.qnaForm.refFile = '${escapeHtml(subject.name)}/LectNote/1'; state.qnaForm.error = null; render();"
+                    class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-mono font-semibold cursor-pointer"
+                  >
+                    ${escapeHtml(subject.name)}/LectNote/1
+                  </button>
+                  <button
+                    type="button"
+                    onclick="state.qnaForm.refFile = 'invalid_ref'; state.qnaForm.error = null; render();"
+                    class="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold cursor-pointer"
+                  >
+                    Test Invalid Ref
+                  </button>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">
+                    Target File Reference <span class="font-mono font-normal text-indigo-600">(${escapeHtml(subject.name)}/(LectNote|Tutorial)/&lt;N&gt;)</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value="${escapeHtml(state.qnaForm.refFile)}"
+                    oninput="state.qnaForm.refFile = this.value; state.qnaForm.error = null;"
+                    placeholder="${escapeHtml(subject.name)}/LectNote/1"
+                    class="w-full px-3.5 py-2 text-sm font-mono rounded-xl border border-slate-300 focus:border-indigo-500 outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Question</label>
+                  <textarea
+                    rows="3"
+                    required
+                    value="${escapeHtml(state.qnaForm.question)}"
+                    oninput="state.qnaForm.question = this.value"
+                    placeholder="Ask a specific question about the referenced lecture note or tutorial..."
+                    class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:border-indigo-500 outline-none"
+                  >${escapeHtml(state.qnaForm.question)}</textarea>
+                </div>
+
+                <div class="flex justify-end gap-2 pt-2">
+                  <button type="button" onclick="closeModals()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+                  <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer">Post Question</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // 7. Answer Question Modal
+      if (m.answerQuestionId && subject) {
+        const targetQ = (subject.qnaItems || []).find((q) => q.id === m.answerQuestionId);
+        if (!targetQ) return '';
+        const currentDraft = state.replyDrafts[targetQ.id] || '';
+        return `
+          <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeModals()">
+            <div class="bg-white rounded-2xl border border-slate-200 max-w-lg w-full shadow-modal overflow-hidden animate-fade-in" onclick="event.stopPropagation()">
+              <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <h3 class="text-lg font-extrabold text-slate-900">💬 Answer Question</h3>
+                <button onclick="closeModals()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+              </div>
+              <form onsubmit="handleAnswerModalSubmit(event, '${targetQ.id}')" class="p-6 space-y-4">
+                <div class="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200/80">
+                  <div class="text-xs font-mono font-semibold text-indigo-700 mb-1">📑 Ref: ${escapeHtml(targetQ.refFile)}</div>
+                  <div class="text-sm font-bold text-slate-900">${escapeHtml(targetQ.question)}</div>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Your Reply (as ${escapeHtml(state.currentUser)})</label>
+                  <textarea
+                    rows="4"
+                    required
+                    autofocus
+                    oninput="updateReplyDraft('${targetQ.id}', this.value)"
+                    placeholder="Write a helpful explanation..."
+                    class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:border-indigo-500 outline-none"
+                  >${escapeHtml(currentDraft)}</textarea>
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                  <button type="button" onclick="closeModals()" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+                  <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer">Submit Answer</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // 8. Custom Username Switcher Modal
+      if (m.switchCustomUser) {
+        return `
+          <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeModals()">
+            <div class="bg-white rounded-2xl border border-slate-200 max-w-sm w-full shadow-modal overflow-hidden animate-fade-in" onclick="event.stopPropagation()">
+              <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <h3 class="text-base font-extrabold text-slate-900">👤 Switch Account</h3>
+                <button onclick="closeModals()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+              </div>
+              <form onsubmit="handleCustomUserSubmit(event)" class="p-6 space-y-4">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Username</label>
+                  <input
+                    type="text"
+                    required
+                    autofocus
+                    value="${escapeHtml(state.customUserInput)}"
+                    oninput="state.customUserInput = this.value"
+                    placeholder="e.g., Dr. Lim or Student Priya"
+                    class="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:border-indigo-500 outline-none"
+                  />
+                </div>
+                <div class="flex justify-end gap-2">
+                  <button type="button" onclick="closeModals()" class="px-3.5 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+                  <button type="submit" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer">Switch User</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      }
+
+      // 9. Exit & Save Confirmation + app_data.txt Preview Modal
+      if (m.exitSave) {
+        const serialized = generateAppDataTxt();
+        return `
+          <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeModals()">
+            <div class="bg-white rounded-2xl border border-slate-200 max-w-2xl w-full shadow-modal overflow-hidden animate-fade-in" onclick="event.stopPropagation()">
+              <div class="px-6 py-4 bg-emerald-50 border-b border-emerald-200 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="text-xl">💾</span>
+                  <div>
+                    <h3 class="text-base sm:text-lg font-extrabold text-emerald-950">Saved to app_data.txt</h3>
+                    <p class="text-xs text-emerald-800">All subjects, files, pinned notices, and Q&amp;A threads persisted (${escapeHtml(state.lastSavedAt)}).</p>
+                  </div>
+                </div>
+                <button onclick="closeModals()" class="p-1.5 rounded-lg text-emerald-800 hover:bg-emerald-100 cursor-pointer">✕</button>
+              </div>
+              <div class="p-6 space-y-3">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Serialized app_data.txt Snapshot</span>
+                  <button
+                    type="button"
+                    onclick="copyTextFallback(generateAppDataTxt())"
+                    class="text-xs font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                  >
+                    📋 Copy Snapshot
+                  </button>
+                </div>
+                <pre class="max-h-64 overflow-y-auto rounded-xl bg-slate-900 text-emerald-300 p-4 font-mono text-xs leading-relaxed">${escapeHtml(serialized)}</pre>
+              </div>
+              <div class="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+                <button
+                  type="button"
+                  onclick="resetDemoData()"
+                  class="text-xs font-semibold text-rose-600 hover:text-rose-800 cursor-pointer"
+                >
+                  ↺ Reset Sample Data
+                </button>
+                <button
+                  type="button"
+                  onclick="closeModals()"
+                  class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Done &amp; Continue
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      return '';
+    }
+
+    function renderToast() {
+      if (!state.toast) return '';
+      const isError = state.toast.type === 'error';
+      const isSuccess = state.toast.type === 'success';
+
+      const bgClasses = isError
+        ? 'bg-[#FFF1F2] border-rose-300 text-rose-900'
+        : isSuccess
+        ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+        : 'bg-slate-900 border-slate-700 text-white';
+
+      const icon = isError ? '❌' : isSuccess ? '✅' : 'ℹ️';
+
+      return `
+        <div class="fixed bottom-5 right-5 z-50 max-w-md animate-fade-in">
+          <div class="rounded-xl border px-4 py-3 shadow-modal flex items-start gap-2.5 text-xs sm:text-sm font-medium ${bgClasses}">
+            <span class="text-base leading-none mt-0.5">${icon}</span>
+            <span>${escapeHtml(state.toast.message)}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. EVENT HANDLERS & NAVIGATION ACTIONS
+    // -------------------------------------------------------------------------
+    function render() {
+      const subject = getSelectedSubject();
+      let mainContent = '';
+
+      if (state.activeView === 'search' && state.searchQuery.trim() !== '') {
+        mainContent = renderSearchResultsScreen();
+      } else if (state.activeView === 'ai') {
+        mainContent = renderAIStudyAssistant(subject);
+      } else if (state.activeView === 'files') {
+        mainContent = renderFileManagerScreen(subject);
+      } else if (state.activeView === 'classroom') {
+        mainContent = renderClassroomGroupScreen(subject);
+      } else if (state.activeView === 'qna') {
+        mainContent = renderQnAForumScreen(subject);
+      } else {
+        mainContent = renderSubjectDashboard(subject);
+      }
+
+      document.getElementById('app').innerHTML = `
+        ${renderTopHeader()}
+        <div class="flex-1 flex flex-col lg:flex-row max-w-[1600px] w-full mx-auto">
+          ${renderSidebar()}
+          <main class="flex-1 min-w-0 p-4 sm:p-6 lg:p-8">
+            ${mainContent}
+          </main>
+        </div>
+        ${renderModals(subject)}
+        ${renderToast()}
+      `;
+    }
+
+    function navigateToSubjectDashboard(subjectId) {
+      if (subjectId) state.selectedSubjectId = subjectId;
+      state.activeView = 'subject';
+      persistState('Navigation saved');
+      render();
+    }
+
+    function navigateToAI() {
+      state.activeView = 'ai';
+      persistState('Navigation saved');
+      render();
+    }
+
+    function openFileSubFolder(subjectName, subFolderName) {
+      const found = state.subjects.find((s) => s.name.toLowerCase() === String(subjectName).toLowerCase());
+      if (found) state.selectedSubjectId = found.id;
+      state.selectedSubFolderName = subFolderName;
+      const files = (getSelectedSubject()?.fileSubFolders[subFolderName]) || [];
+      state.selectedFileKey = files[0] ? files[0].name : null;
+      state.activeView = 'files';
+      persistState('Folder opened');
+      render();
+    }
+
+    function openClassroomGroup(groupName) {
+      const sub = getSelectedSubject();
+      if (sub && !sub.classroomGroups[groupName]) {
+        sub.classroomGroups[groupName] = [];
+      }
+      state.selectedClassroomName = groupName;
+      state.activeView = 'classroom';
+      persistState('Group opened');
+      render();
+    }
+
+    function openQnAForum() {
+      state.activeView = 'qna';
+      persistState('Forum opened');
+      render();
+    }
+
+    function handleSearchInput(val) {
+      state.searchQuery = val;
+      if (val.trim().length > 0) {
+        state.activeView = 'search';
+      } else if (state.activeView === 'search') {
+        state.activeView = 'subject';
+      }
+      render();
+      const input = document.getElementById('global-search-input');
+      if (input) {
+        input.focus();
+        const len = input.value.length;
+        input.setSelectionRange(len, len);
+      }
+    }
+
+    function clearSearch() {
+      state.searchQuery = '';
+      state.activeView = 'subject';
+      render();
+    }
+
+    function openSearchFile(subjectId, folderName, fileName) {
+      state.selectedSubjectId = subjectId;
+      state.selectedSubFolderName = folderName;
+      state.selectedFileKey = fileName;
+      state.activeView = 'files';
+      const sub = state.subjects.find((s) => s.id === subjectId);
+      const fileObj = sub?.fileSubFolders[folderName]?.find((f) => f.name === fileName) || null;
+      state.modals.viewFile = fileObj;
+      persistState('File selected');
+      render();
+    }
+
+    function openSearchQnA(subjectId) {
+      state.selectedSubjectId = subjectId;
+      state.activeView = 'qna';
+      persistState('Forum selected');
+      render();
+    }
+
+    function openSearchClassroom(subjectId, groupName) {
+      state.selectedSubjectId = subjectId;
+      state.selectedClassroomName = groupName;
+      state.activeView = 'classroom';
+      persistState('Group selected');
+      render();
+    }
+
+    function handleUserSwitchSelect(val) {
+      if (val === '__current__') return;
+      if (val === '__custom__') {
+        state.customUserInput = '';
+        state.modals.switchCustomUser = true;
+        render();
+        return;
+      }
+      const [name, role] = val.split('|');
+      state.currentUser = name;
+      state.currentRole = role || 'User';
+      persistState('Account switched');
+      showToast('info', `Active user switched to ${state.currentUser} (${state.currentRole}).`);
+    }
+
+    function handleCustomUserSubmit(e) {
+      e.preventDefault();
+      const trimmed = (state.customUserInput || '').trim();
+      if (!trimmed) return;
+      state.currentUser = trimmed;
+      state.currentRole =
+        trimmed.toLowerCase().includes('teacher') ||
+        trimmed.toLowerCase().includes('prof') ||
+        trimmed.toLowerCase().includes('dr.')
+          ? 'Teacher'
+          : 'Member';
+      state.modals.switchCustomUser = false;
+      persistState('Custom user active');
+      showToast('info', `Active user switched to ${state.currentUser}.`);
+    }
+
+    function closeModals() {
+      state.modals = {
+        addSubject: false,
+        addClassroom: false,
+        uploadFile: false,
+        viewFile: null,
+        askQuestion: false,
+        answerQuestionId: null,
+        postAnnouncement: false,
+        exitSave: false,
+        switchCustomUser: false,
+      };
+      render();
+    }
+
+    function openAddSubjectModal() {
+      state.newSubjectName = '';
+      state.modals.addSubject = true;
+      render();
+    }
+
+    async function handleAddSubjectSubmit(e) {
+      e.preventDefault();
+      const name = (state.newSubjectName || '').trim();
+      if (!name) return;
+
+      const id = 'subj-' + name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + Date.now().toString().slice(-4);
+      const codePrefix = name.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'CRS';
+      const newSubject = {
+        id,
+        name,
+        code: `${codePrefix}-101`,
+        instructor: state.currentUser,
+        fileSubFolders: {
+          'Lecture Notes': [],
+          'Tutorials': [],
+          'Exam': [],
+        },
+        classroomGroups: {
+          'Lab Section A': [],
+        },
+        qnaItems: [],
+      };
+
+      state.subjects.push(newSubject);
+      state.selectedSubjectId = id;
+      state.activeView = 'subject';
+      state.modals.addSubject = false;
+      await persistState('New subject saved', () => syncSubjectCreateToBackend(name));
+      showToast('success', `Created subject folder "${name}" with default sub-folders.`);
+    }
+
+    function openAddClassroomModal() {
+      state.newClassroomName = '';
+      state.modals.addClassroom = true;
+      render();
+    }
+
+    async function handleAddClassroomSubmit(e) {
+      e.preventDefault();
+      const sub = getSelectedSubject();
+      const gName = (state.newClassroomName || '').trim();
+      if (!sub || !gName) return;
+
+      if (!sub.classroomGroups[gName]) {
+        sub.classroomGroups[gName] = [];
+      }
+      state.selectedClassroomName = gName;
+      state.modals.addClassroom = false;
+      state.activeView = 'classroom';
+      await persistState('Classroom group saved', () => syncGroupCreateToBackend(sub.name, gName));
+      showToast('success', `Added classroom group "${gName}" under ${sub.name}.`);
+    }
+
+    function selectFileRow(fileName) {
+      state.selectedFileKey = fileName;
+      persistState('File selection saved');
+      render();
+    }
+
+    function openViewFileModalByName(fileName) {
+      const sub = getSelectedSubject();
+      if (!sub || !fileName) return;
+      const files = sub.fileSubFolders[state.selectedSubFolderName] || [];
+      const found = files.find((f) => f.name === fileName);
+      if (found) {
+        state.modals.viewFile = found;
+        render();
+      }
+    }
+
+    async function deleteSelectedFile(fileName) {
+      const sub = getSelectedSubject();
+      if (!sub || !fileName) return;
+      const folderName = state.selectedSubFolderName;
+      const list = sub.fileSubFolders[folderName] || [];
+      const idx = list.findIndex((f) => f.name === fileName);
+      if (idx === -1) return;
+
+      list.splice(idx, 1);
+      state.selectedFileKey = list[0] ? list[0].name : null;
+      await persistState('File deleted', () => syncDeleteFileToBackend(sub.name, folderName, fileName));
+      showToast('info', `Deleted "${fileName}" — name is now unlocked for re-upload.`);
+    }
+
+    function openUploadModal() {
+      const sub = getSelectedSubject();
+      const subName = sub ? sub.name : 'Biology';
+      const folderName = state.selectedSubFolderName;
+      const nextNum = ((sub?.fileSubFolders[folderName]?.length) || 0) + 1;
+
+      let defaultName = `${subName}/LectNote/${nextNum}`;
+      let defaultPath = `/docs/${subName.toLowerCase().slice(0, 3)}_lect${nextNum}.pdf`;
+      if (folderName === 'Tutorials') {
+        defaultName = `${subName}/Tutorial/${nextNum}`;
+        defaultPath = `/tutorials/${subName.toLowerCase().slice(0, 3)}_tut${nextNum}.pdf`;
+      } else if (folderName === 'Exam') {
+        defaultName = `Exam Paper/${subName}/2026/1.${nextNum}`;
+        defaultPath = `/exams/${subName.toLowerCase().slice(0, 3)}_exam_2026_v${nextNum}.pdf`;
+      }
+
+      state.uploadForm = {
+        name: defaultName,
+        path: defaultPath,
+        content: '',
+        deviceFileName: '',
+        fileFormat: 'Document',
+        fileSizeLabel: '',
+        mimeType: '',
+        previewUrl: '',
+        isDragging: false,
+        extracting: false,
+        error: null,
+      };
+      state.modals.uploadFile = true;
+      render();
+    }
+
+    function fillUploadPreset(mode, val) {
+      state.uploadForm.error = null;
+      if (mode === 'valid') {
+        state.uploadForm.name = val;
+        if (!state.uploadForm.path) state.uploadForm.path = '/docs/course_material.pdf';
+        if (!state.uploadForm.content) state.uploadForm.content = 'Structured public study notes uploaded via CourseHub.';
+      } else if (mode === 'format_err') {
+        state.uploadForm.name = val;
+      } else if (mode === 'dup_err') {
+        state.uploadForm.name = val;
+      }
+      render();
+    }
+
+    async function handleUploadFileSubmit(e) {
+      e.preventDefault();
+      const sub = getSelectedSubject();
+      if (!sub) return;
+
+      const folderName = state.selectedSubFolderName;
+      const fileName = (state.uploadForm.name || '').trim();
+      const filePath = (state.uploadForm.path || '').trim() || '/docs/public_file.pdf';
+      const fileContent = (state.uploadForm.content || '').trim() || `Content summary for ${fileName}`;
+
+      try {
+        validateFileNameFormat(sub.name, folderName, fileName);
+
+        const dup = findDuplicateInSubject(sub, fileName);
+        if (dup) {
+          throw {
+            name: 'DuplicateFileException',
+            message: `DuplicateFileException: File '${fileName}' already exists in folder '${dup.folderName}' under this subject!`,
+          };
+        }
+
+        const detectedMeta = detectFileFormatCategory(
+          state.uploadForm.deviceFileName || filePath || fileName,
+          state.uploadForm.mimeType
+        );
+        const newFile = {
+          id: 'file-' + Date.now(),
+          name: fileName,
+          path: filePath,
+          content: fileContent,
+          uploader: state.currentUser,
+          timestamp: 'Just now · Dec 2026',
+          deviceFileName: state.uploadForm.deviceFileName || '',
+          fileFormat: state.uploadForm.deviceFileName ? state.uploadForm.fileFormat : detectedMeta.label,
+          fileSizeLabel: state.uploadForm.fileSizeLabel || '',
+          mimeType: state.uploadForm.mimeType || '',
+          previewUrl: state.uploadForm.previewUrl || '',
+        };
+
+        if (!Array.isArray(sub.fileSubFolders[folderName])) {
+          sub.fileSubFolders[folderName] = [];
+        }
+        sub.fileSubFolders[folderName].push(newFile);
+        state.selectedFileKey = fileName;
+        state.modals.uploadFile = false;
+        state.uploadForm.error = null;
+
+        await persistState('File saved', () => syncFileUploadToBackend(sub.name, folderName, newFile));
+        showToast('success', `Uploaded & saved "${fileName}" (${newFile.fileFormat}) — kept after reload.`);
+      } catch (err) {
+        state.uploadForm.error = {
+          type: err.name || 'ValidationException',
+          message: err.message || String(err),
+        };
+        render();
+      }
+    }
+
+    function openPostAnnouncementModal() {
+      state.announcementForm = {
+        title: '',
+        date: '',
+        details: '',
+        pinned: true,
+      };
+      state.modals.postAnnouncement = true;
+      render();
+    }
+
+    async function handlePostAnnouncementSubmit(e) {
+      e.preventDefault();
+      const sub = getSelectedSubject();
+      if (!sub) return;
+      const groupName = state.selectedClassroomName;
+      if (!sub.classroomGroups[groupName]) sub.classroomGroups[groupName] = [];
+
+      const { title, date, details, pinned } = state.announcementForm;
+      if (!title.trim() || !details.trim()) return;
+
+      const newNotice = {
+        id: 'notice-' + Date.now(),
+        title: title.trim(),
+        date: (date || '').trim(),
+        details: details.trim(),
+        postedBy: state.currentUser,
+        pinned: Boolean(pinned),
+        timestamp: 'Just now',
+      };
+
+      sub.classroomGroups[groupName].unshift(newNotice);
+      state.modals.postAnnouncement = false;
+      await persistState('Announcement saved', () => syncNoticeCreateToBackend(sub.name, groupName, newNotice));
+      showToast('success', `${pinned ? 'Pinned notice' : 'Announcement'} "${title.trim()}" published to ${groupName}.`);
+    }
+
+    async function toggleNoticePinById(noticeId) {
+      const sub = getSelectedSubject();
+      if (!sub) return;
+      const notices = sub.classroomGroups[state.selectedClassroomName] || [];
+      const idx = notices.findIndex((n) => n.id === noticeId);
+      if (idx === -1) return;
+      const target = notices[idx];
+      target.pinned = !target.pinned;
+      await persistState('Pin toggled', () => syncNoticePinToggleToBackend(sub.name, state.selectedClassroomName, idx));
+      showToast('info', `${target.pinned ? '📌 Pinned' : 'Unpinned'} "${target.title}".`);
+    }
+
+    async function toggleFirstNoticePin() {
+      const sub = getSelectedSubject();
+      if (!sub) return;
+      const notices = sub.classroomGroups[state.selectedClassroomName] || [];
+      if (notices.length === 0) {
+        showToast('error', 'No notices in this classroom group to pin.');
+        return;
+      }
+      notices[0].pinned = !notices[0].pinned;
+      await persistState('Pin toggled', () => syncNoticePinToggleToBackend(sub.name, state.selectedClassroomName, 0));
+      showToast('info', `Toggled pin on "${notices[0].title}".`);
+    }
+
+    function openAskQuestionModal() {
+      const sub = getSelectedSubject();
+      state.qnaForm = {
+        refFile: sub ? `${sub.name}/LectNote/1` : 'Biology/LectNote/1',
+        question: '',
+        error: null,
+      };
+      state.modals.askQuestion = true;
+      render();
+    }
+
+    async function handleAskQuestionSubmit(e) {
+      e.preventDefault();
+      const sub = getSelectedSubject();
+      if (!sub) return;
+
+      const refFile = (state.qnaForm.refFile || '').trim();
+      const question = (state.qnaForm.question || '').trim();
+
+      try {
+        validateQnAReference(sub.name, refFile);
+        if (!question) {
+          throw {
+            name: 'InvalidFileFormatException',
+            message: 'Please enter a question before submitting.',
+          };
+        }
+
+        sub.qnaItems.unshift({
+          id: 'qna-' + Date.now(),
+          question,
+          refFile,
+          askedBy: state.currentUser,
+          timestamp: 'Just now',
+          replies: [],
+        });
+
+        state.modals.askQuestion = false;
+        state.qnaForm.error = null;
+        await persistState('Question posted', () =>
+          syncAskQuestionToBackend(sub.name, refFile, question, state.currentUser)
+        );
+        showToast('success', `Question posted referencing ${refFile}.`);
+      } catch (err) {
+        state.qnaForm.error = {
+          type: err.name || 'InvalidFileFormatException',
+          message: err.message || String(err),
+        };
+        render();
+      }
+    }
+
+    function updateReplyDraft(qnaId, val) {
+      state.replyDrafts[qnaId] = val;
+    }
+
+    async function submitInlineReply(qnaId) {
+      const sub = getSelectedSubject();
+      if (!sub) return;
+      const qIdx = (sub.qnaItems || []).findIndex((item) => item.id === qnaId);
+      const q = qIdx >= 0 ? sub.qnaItems[qIdx] : null;
+      const text = (state.replyDrafts[qnaId] || '').trim();
+      if (!q || !text) {
+        showToast('error', 'Please enter a reply before posting.');
+        return;
+      }
+
+      q.replies.push({
+        id: 'rep-' + Date.now(),
+        author: state.currentUser,
+        text,
+        timestamp: 'Just now',
+      });
+      state.replyDrafts[qnaId] = '';
+      await persistState('Reply saved', () =>
+        syncAnswerToBackend(sub.name, qIdx, text, state.currentUser)
+      );
+      showToast('success', `Reply posted as ${state.currentUser}.`);
+    }
+
+    function focusFirstOrOpenAnswerModal() {
+      const sub = getSelectedSubject();
+      const firstQ = sub?.qnaItems?.[0];
+      if (!firstQ) {
+        showToast('error', 'No questions available to answer yet.');
+        return;
+      }
+      openAnswerQuestionModal(firstQ.id);
+    }
+
+    function openAnswerQuestionModal(qnaId) {
+      state.modals.answerQuestionId = qnaId;
+      render();
+    }
+
+    async function handleAnswerModalSubmit(e, qnaId) {
+      e.preventDefault();
+      await submitInlineReply(qnaId);
+      state.modals.answerQuestionId = null;
+      render();
+    }
+
+    async function openExitSaveModal() {
+      await persistState('Saved to app_data.txt', 'triggerSaveEndpoint');
+      state.modals.exitSave = true;
+      render();
+    }
+
+    function resetDemoData() {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch (e) {}
+      state = createInitialState();
+      writeLocalStorageSnapshot('Sample data restored');
+      showToast('info', 'Reset workspace back to initial sample data.');
+    }
+
+    // Ensure changes are persisted right before page unload/reload
+    window.addEventListener('beforeunload', () => {
+      writeLocalStorageSnapshot('Saved before reload');
+    });
+
+    // Initial mount & optional backend sync
+    render();
+    hydrateFromBackendIfAvailable();
+  </script>
+</body>
+</html>
